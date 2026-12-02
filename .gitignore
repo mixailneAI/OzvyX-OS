@@ -1,0 +1,18 @@
+# Build artifacts
+build/
+*.o
+*.bin
+*.img
+*.elf
+
+# Local helper scripts & aggregators (STRICTLY EXCLUDED)
+scripts/
+allos.mjs
+allos.txt
+build.sh
+run.sh
+
+# Temp files
+logs/
+*.log
+.DS_Store
