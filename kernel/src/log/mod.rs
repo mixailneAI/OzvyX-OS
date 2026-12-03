@@ -1,3 +1,4 @@
+use crate::arch::x86_64::interrupts;
 use core::fmt;
 use core::fmt::Write;
 
@@ -12,8 +13,10 @@ impl fmt::Write for KWriter {
 }
 
 pub fn _kprint(args: fmt::Arguments) {
+    let flags = unsafe { interrupts::save_disable() };
     let mut writer = KWriter;
     let _ = writer.write_fmt(args);
+    unsafe { interrupts::restore(flags) };
 }
 
 #[macro_export]

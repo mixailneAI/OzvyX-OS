@@ -1,3 +1,4 @@
+use crate::drivers::{keyboard, pic, pit};
 use crate::kprintln;
 use core::arch::asm;
 use core::mem::size_of;
@@ -95,6 +96,23 @@ handler_code!(alignment_check, 17);
 handler_plain!(machine_check, 18);
 handler_plain!(simd_exception, 19);
 
+extern "x86-interrupt" fn timer_irq(_frame: ExceptionFrame) {
+    pit::tick();
+    pic::eoi(0);
+}
+
+extern "x86-interrupt" fn keyboard_irq(_frame: ExceptionFrame) {
+    keyboard::handle();
+    pic::eoi(1);
+}
+
+extern "x86-interrupt" fn serial_irq(_frame: ExceptionFrame) {
+    while let Some(byte) = crate::arch::x86_64::serial::read_byte() {
+        crate::drivers::input::push(byte);
+    }
+    pic::eoi(4);
+}
+
 pub fn init() {
     unsafe {
         let idt = addr_of_mut!(IDT);
@@ -117,6 +135,9 @@ pub fn init() {
         (*idt)[17].set(alignment_check as *const () as u64);
         (*idt)[18].set(machine_check as *const () as u64);
         (*idt)[19].set(simd_exception as *const () as u64);
+        (*idt)[0x20].set(timer_irq as *const () as u64);
+        (*idt)[0x21].set(keyboard_irq as *const () as u64);
+        (*idt)[0x24].set(serial_irq as *const () as u64);
 
         let pointer = IdtPointer {
             limit: (size_of::<[IdtEntry; 256]>() - 1) as u16,
@@ -124,4 +145,18 @@ pub fn init() {
         };
         asm!("lidt [{}]", in(reg) &pointer, options(nostack, preserves_flags));
     }
+}
+
+pub fn enable() {
+    unsafe { asm!("sti") };
+}
+
+pub unsafe fn save_disable() -> u64 {
+    let flags: u64;
+    asm!("pushfq", "pop {}", "cli", out(reg) flags);
+    flags
+}
+
+pub unsafe fn restore(flags: u64) {
+    asm!("push {}", "popfq", in(reg) flags);
 }

@@ -1,4 +1,4 @@
-use crate::arch::x86_64::port;
+use crate::drivers::cmos;
 use core::ptr;
 
 pub const PAGE_SIZE: u64 = 4096;
@@ -11,14 +11,9 @@ static mut FRAMES: u64 = 0;
 static mut FREE: u64 = 0;
 static mut NEXT: u64 = 0;
 
-unsafe fn cmos(reg: u8) -> u8 {
-    port::outb(0x70, reg);
-    port::inb(0x71)
-}
-
 fn detect_ram_kib() -> u64 {
-    let lo = unsafe { cmos(0x34) } as u64;
-    let hi = unsafe { cmos(0x35) } as u64;
+    let lo = cmos::read(0x34) as u64;
+    let hi = cmos::read(0x35) as u64;
     let units = (hi << 8) | lo;
     if units == 0 {
         128 * 1024

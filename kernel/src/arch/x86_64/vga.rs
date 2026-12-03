@@ -53,6 +53,12 @@ impl Writer {
     pub fn write_byte(&mut self, byte: u8) {
         match byte {
             b'\n' => self.newline(),
+            8 => {
+                if self.col > 0 {
+                    self.col -= 1;
+                    unsafe { self.cell(self.row, self.col).write_volatile(BLANK) };
+                }
+            }
             _ => {
                 unsafe { self.cell(self.row, self.col).write_volatile(ATTR | byte as u16) };
                 self.col += 1;

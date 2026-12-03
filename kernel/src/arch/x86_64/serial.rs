@@ -11,6 +11,7 @@ pub fn init() {
         outb(COM1 + 3, 0x03);
         outb(COM1 + 2, 0xC7);
         outb(COM1 + 4, 0x0B);
+        outb(COM1 + 1, 0x01);
     }
 }
 
@@ -24,5 +25,15 @@ pub fn write_byte(byte: u8) {
 pub fn write_str(text: &str) {
     for byte in text.bytes() {
         write_byte(byte);
+    }
+}
+
+pub fn read_byte() -> Option<u8> {
+    unsafe {
+        if inb(COM1 + 5) & 1 == 0 {
+            None
+        } else {
+            Some(inb(COM1))
+        }
     }
 }
