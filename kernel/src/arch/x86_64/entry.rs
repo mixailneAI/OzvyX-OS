@@ -2,7 +2,6 @@ use core::arch::global_asm;
 use core::ptr::{addr_of, write_bytes};
 
 global_asm!(
-    ".intel_syntax noprefix",
     ".section .entry,\"ax\"",
     ".global _start",
     "_start:",
