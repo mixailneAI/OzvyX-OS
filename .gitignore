@@ -1,18 +1,17 @@
-# Build artifacts
 build/
+target/
+iso/
+grub-2.12/
 *.o
-*.bin
-*.img
 *.elf
-
-# Local helper scripts & aggregators (STRICTLY EXCLUDED)
+*.img
+*.iso
+*.tar.gz
+*.tar.xz
+*.deb
+*.apk
 scripts/
 allos.mjs
 allos.txt
-build.sh
-run.sh
-
-# Temp files
 logs/
 *.log
-.DS_Store
