@@ -11,7 +11,7 @@ pub fn populate(root: &mut Node) {
     proc.add(Node::dynamic("uptime", "uptime"));
     proc.add(Node::dynamic("version", "version"));
     proc.add(Node::dynamic("irq", "irq"));
-    root.add(proc);
+    root.add(proc.system(false));
 }
 
 pub fn generate(tag: &str) -> Vec<u8> {

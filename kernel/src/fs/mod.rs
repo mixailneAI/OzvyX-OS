@@ -34,11 +34,21 @@ pub struct Node {
     pub tag: &'static str,
     pub data: Vec<u8>,
     pub children: Vec<Node>,
+    pub pinned: bool,
+    pub readonly: bool,
 }
 
 impl Node {
     fn base(name: &str, kind: Kind, tag: &'static str) -> Self {
-        Node { name: name.to_string(), kind, tag, data: Vec::new(), children: Vec::new() }
+        Node {
+            name: name.to_string(),
+            kind,
+            tag,
+            data: Vec::new(),
+            children: Vec::new(),
+            pinned: false,
+            readonly: false,
+        }
     }
 
     pub fn dir(name: &str) -> Self {
@@ -61,6 +71,12 @@ impl Node {
 
     pub fn vault(name: &str) -> Self {
         Self::base(name, Kind::Vault, "")
+    }
+
+    pub fn system(mut self, writable: bool) -> Self {
+        self.pinned = true;
+        self.readonly = !writable;
+        self
     }
 
     pub fn add(&mut self, node: Node) {
@@ -156,6 +172,35 @@ unsafe fn walk(names: &[&str]) -> Option<&'static mut Node> {
     Some(cur)
 }
 
+unsafe fn guard(names: &[&str], check_pin: bool) -> Result<(), Error> {
+    let mut cur = (*addr_of_mut!(ROOT)).as_mut().ok_or(Error::NotFound)?;
+    for (i, name) in names.iter().enumerate() {
+        let idx = cur.children.iter().position(|c| c.name == *name).ok_or(Error::NotFound)?;
+        cur = &mut cur.children[idx];
+        if cur.readonly {
+            return Err(Error::Denied);
+        }
+        if check_pin && i + 1 == names.len() && cur.pinned {
+            return Err(Error::Denied);
+        }
+    }
+    Ok(())
+}
+
+pub fn mounts() -> Vec<(String, bool)> {
+    unsafe {
+        match (*addr_of_mut!(ROOT)).as_ref() {
+            Some(root) => root
+                .children
+                .iter()
+                .filter(|c| c.pinned)
+                .map(|c| (c.name.clone(), !c.readonly))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
 pub fn read(path: &str) -> Result<Vec<u8>, Error> {
     if vault_fs::blocked(path) {
         vault_fs::audit(path, "read");
@@ -181,6 +226,7 @@ pub fn write(path: &str, data: &[u8]) -> Result<usize, Error> {
     }
     let names = parts(path);
     unsafe {
+        guard(&names, true)?;
         let node = walk(&names).ok_or(Error::NotFound)?;
         match node.kind {
             Kind::Dir => Err(Error::IsDir),
@@ -224,7 +270,11 @@ pub fn make(path: &str, dir: bool) -> Result<(), Error> {
     }
     let names = parts(path);
     let (last, parents) = names.split_last().ok_or(Error::Invalid)?;
+    if parents.is_empty() {
+        return Err(Error::Denied);
+    }
     unsafe {
+        guard(parents, false)?;
         let parent = walk(parents).ok_or(Error::NotFound)?;
         if parent.kind != Kind::Dir {
             return Err(Error::NotDir);
@@ -246,6 +296,7 @@ pub fn remove(path: &str) -> Result<(), Error> {
     let names = parts(path);
     let (last, parents) = names.split_last().ok_or(Error::Invalid)?;
     unsafe {
+        guard(&names, true)?;
         let parent = walk(parents).ok_or(Error::NotFound)?;
         let idx = parent.children.iter().position(|c| c.name == *last).ok_or(Error::NotFound)?;
         let kind = parent.children[idx].kind;

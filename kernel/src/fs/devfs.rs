@@ -10,7 +10,7 @@ pub fn populate(root: &mut Node) {
     dev.add(Node::device("null", "null"));
     dev.add(Node::device("fb", "fb"));
     dev.add(Node::device("kbd", "kbd"));
-    root.add(dev);
+    root.add(dev.system(false));
 }
 
 pub fn read(tag: &str) -> Vec<u8> {

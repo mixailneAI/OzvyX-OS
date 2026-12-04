@@ -67,7 +67,13 @@ pub fn execute(line: &str) {
             kprintln!("tree [path]      recursive listing");
             kprintln!("vault-test       probe protected storage");
             kprintln!("audit            violation log");
+            kprintln!("mount            mount points");
             kprintln!("mem ticks fb splash clear echo");
+        }
+        "mount" => {
+            for (name, writable) in fs::mounts() {
+                kprintln!("/{:<10} {}", name, if writable { "rw" } else { "ro" });
+            }
         }
         "pwd" => kprintln!("{}", cwd()),
         "ls" => {
