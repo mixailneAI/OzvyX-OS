@@ -120,7 +120,7 @@ pub extern "C" fn kernel_main() -> ! {
                 graphics::splash::spin(phase);
             }
         }
-        if let Some(line) = drivers::input::take_line() {
+        while let Some(line) = drivers::input::take_line() {
             shell::execute(line.trim());
             shell::prompt();
         }

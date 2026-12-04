@@ -52,6 +52,10 @@ pub fn execute(line: &str) {
     let mut split = line.splitn(2, ' ');
     let cmd = split.next().unwrap_or("");
     let arg = split.next().unwrap_or("");
+    if arg.is_empty() && matches!(cmd, "cat" | "touch" | "mkdir" | "rm" | "stat") {
+        kprintln!("usage: {} <path>", cmd);
+        return;
+    }
     match cmd {
         "" => {}
         "help" => {
