@@ -1,0 +1,96 @@
+use crate::arch::x86_64::syscall::{self, USER_BASE};
+use crate::kprintln;
+use crate::mm::{paging, pmm, vmm};
+use core::ptr;
+
+const CODE_VA: u64 = USER_BASE;
+const DATA_VA: u64 = USER_BASE + 0x1000;
+const STACK_VA: u64 = USER_BASE + 0x2000;
+const STACK_TOP: u64 = USER_BASE + 0x3000;
+const USER_PML4_SLOT: usize = 32;
+
+const PROGRAM: [u8; 36] = [
+    0xBF, 0x01, 0x00, 0x00, 0x00,
+    0x48, 0xBE, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+    0xBA, 0x11, 0x00, 0x00, 0x00,
+    0x0F, 0x05,
+    0xBF, 0x04, 0x00, 0x00, 0x00,
+    0xBE, 0x2A, 0x00, 0x00, 0x00,
+    0x0F, 0x05,
+    0xEB, 0xFE,
+];
+
+const MESSAGE: &[u8] = b"hello from ring3\n";
+
+unsafe fn build_space() -> Option<u64> {
+    let root = pmm::alloc()?;
+    let shared = ptr::read_volatile(vmm::root() as *const u64);
+    ptr::write_volatile(root as *mut u64, shared);
+
+    let flags = paging::WRITABLE | paging::USER;
+    let code = pmm::alloc()?;
+    let data = pmm::alloc()?;
+    let stack = pmm::alloc()?;
+
+    if !paging::map_4k(root, CODE_VA, code, flags) {
+        return None;
+    }
+    if !paging::map_4k(root, DATA_VA, data, flags) {
+        return None;
+    }
+    if !paging::map_4k(root, STACK_VA, stack, flags) {
+        return None;
+    }
+
+    ptr::copy_nonoverlapping(PROGRAM.as_ptr(), code as *mut u8, PROGRAM.len());
+    ptr::copy_nonoverlapping(MESSAGE.as_ptr(), data as *mut u8, MESSAGE.len());
+    Some(root)
+}
+
+unsafe fn free_tree(frame: u64, depth: usize) {
+    let mut i = 0usize;
+    while i < 512 {
+        let value = ptr::read_volatile((frame as *const u64).add(i));
+        if value & paging::PRESENT != 0 {
+            let child = value & paging::ADDR_MASK;
+            if depth == 0 {
+                pmm::free(child);
+            } else {
+                free_tree(child, depth - 1);
+            }
+        }
+        i += 1;
+    }
+    pmm::free(frame);
+}
+
+unsafe fn destroy_space(root: u64) {
+    let entry = ptr::read_volatile((root as *const u64).add(USER_PML4_SLOT));
+    if entry & paging::PRESENT != 0 {
+        free_tree(entry & paging::ADDR_MASK, 2);
+    }
+    pmm::free(root);
+}
+
+pub fn spawn_demo() -> u64 {
+    unsafe {
+        let kernel_root = vmm::root();
+        let root = match build_space() {
+            Some(value) => value,
+            None => {
+                kprintln!("proc: address space failed");
+                return u64::MAX;
+            }
+        };
+        let before = pmm::free_frames();
+        kprintln!("proc: cr3 {:#x} entry {:#x}", root, CODE_VA);
+        syscall::reset_exit();
+        paging::activate(root);
+        syscall::ozvyx_run_user(CODE_VA, STACK_TOP);
+        paging::activate(kernel_root);
+        let code = syscall::exit_code();
+        destroy_space(root);
+        kprintln!("proc: frames reclaimed {}", pmm::free_frames() == before);
+        code
+    }
+}

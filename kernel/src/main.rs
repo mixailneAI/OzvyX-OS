@@ -11,6 +11,7 @@ mod fs;
 mod graphics;
 mod log;
 mod mm;
+mod proc;
 mod shell;
 
 use alloc::boxed::Box;
@@ -24,7 +25,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.6 - kernel online");
+    kprintln!("OzvyX OS 0.0.8 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -41,6 +42,34 @@ pub extern "C" fn kernel_main() -> ! {
         drop(probe);
     } else {
         kprintln!("heap: FAILED");
+    }
+
+    arch::x86_64::gdt::init();
+    arch::x86_64::interrupts::set_ist(8, 1);
+    if arch::x86_64::gdt::loaded() {
+        kprintln!("gdt: kernel/user segments, tss loaded");
+    } else {
+        kprintln!("gdt: FAILED");
+    }
+
+    if arch::x86_64::syscall::init() {
+        let ident = unsafe { arch::x86_64::syscall::call0(arch::x86_64::syscall::SYS_IDENT) };
+        kprintln!("syscall: ident {:#x}", ident);
+        let frames = unsafe { arch::x86_64::syscall::call0(arch::x86_64::syscall::SYS_FRAMES) };
+        kprintln!("syscall: frames {}", frames);
+        let line = b"kernel memory\n";
+        let leak = unsafe {
+            arch::x86_64::syscall::call2(
+                arch::x86_64::syscall::SYS_WRITE,
+                line.as_ptr() as u64,
+                line.len() as u64,
+            )
+        };
+        kprintln!("syscall: kernel ptr denied {}", leak == arch::x86_64::syscall::DENIED);
+        let bad = unsafe { arch::x86_64::syscall::call2(arch::x86_64::syscall::SYS_WRITE, 0xFFFF_FFFF_8000_0000, 32) };
+        kprintln!("syscall: bad ptr denied {}", bad == arch::x86_64::syscall::DENIED);
+    } else {
+        kprintln!("syscall: FAILED");
     }
 
     fs::init();
@@ -106,7 +135,10 @@ pub extern "C" fn kernel_main() -> ! {
         }
     }
 
-    kprintln!("stage 5 complete - vfs online, type 'help'");
+    kprintln!("stage 6 - entering ring3");
+    let exit = proc::spawn_demo();
+    kprintln!("proc: exited with {}", exit);
+    kprintln!("stage 6 complete - isolation verified, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

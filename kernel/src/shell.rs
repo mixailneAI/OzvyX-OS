@@ -72,7 +72,12 @@ pub fn execute(line: &str) {
             kprintln!("vault-test       probe protected storage");
             kprintln!("audit            violation log");
             kprintln!("mount            mount points");
+            kprintln!("run              spawn ring3 process");
             kprintln!("mem ticks fb splash clear echo");
+        }
+        "run" => {
+            let code = crate::proc::spawn_demo();
+            kprintln!("proc: exited with {}", code);
         }
         "mount" => {
             for (name, writable) in fs::mounts() {

@@ -147,6 +147,13 @@ pub fn init() {
     }
 }
 
+pub fn set_ist(vector: usize, index: u8) {
+    unsafe {
+        let idt = addr_of_mut!(IDT);
+        (*idt)[vector].ist = index & 7;
+    }
+}
+
 pub fn enable() {
     unsafe { asm!("sti") };
 }
