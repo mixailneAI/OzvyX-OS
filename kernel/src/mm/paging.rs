@@ -6,6 +6,8 @@ pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 2;
 pub const HUGE: u64 = 1 << 7;
 pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+const HUGE_MASK: u64 = 0x000F_FFFF_FFE0_0000;
+const IDENTITY_GIB: u64 = 4;
 
 fn index(virt: u64, level: usize) -> usize {
     ((virt >> (12 + 9 * level)) & 0x1FF) as usize
@@ -14,14 +16,18 @@ fn index(virt: u64, level: usize) -> usize {
 pub unsafe fn build_identity_root() -> Option<u64> {
     let root = pmm::alloc()?;
     let pdpt = pmm::alloc()?;
-    let pd = pmm::alloc()?;
     ptr::write_volatile(root as *mut u64, pdpt | PRESENT | WRITABLE);
-    ptr::write_volatile(pdpt as *mut u64, pd | PRESENT | WRITABLE);
-    let mut slot = 0u64;
-    while slot < 512 {
-        let phys = slot * 0x20_0000;
-        ptr::write_volatile((pd as *mut u64).add(slot as usize), phys | PRESENT | WRITABLE | HUGE);
-        slot += 1;
+    let mut g = 0u64;
+    while g < IDENTITY_GIB {
+        let pd = pmm::alloc()?;
+        ptr::write_volatile((pdpt as *mut u64).add(g as usize), pd | PRESENT | WRITABLE);
+        let mut slot = 0u64;
+        while slot < 512 {
+            let phys = g * 0x4000_0000 + slot * 0x20_0000;
+            ptr::write_volatile((pd as *mut u64).add(slot as usize), phys | PRESENT | WRITABLE | HUGE);
+            slot += 1;
+        }
+        g += 1;
     }
     Some(root)
 }
@@ -47,10 +53,24 @@ pub unsafe fn map_4k(root: u64, virt: u64, phys: u64, flags: u64) -> bool {
             };
             ptr::write_volatile(slot, frame | PRESENT | WRITABLE);
             current = frame;
-        } else {
-            if value & HUGE != 0 {
+        } else if value & HUGE != 0 {
+            if level != 1 {
                 return false;
             }
+            let table = match pmm::alloc() {
+                Some(frame) => frame,
+                None => return false,
+            };
+            let base = value & HUGE_MASK;
+            let inherit = (value & 0xFFF) & !HUGE;
+            let mut i = 0u64;
+            while i < 512 {
+                ptr::write_volatile((table as *mut u64).add(i as usize), (base + i * 4096) | inherit);
+                i += 1;
+            }
+            ptr::write_volatile(slot, table | PRESENT | WRITABLE);
+            current = table;
+        } else {
             current = value & ADDR_MASK;
         }
         level -= 1;
@@ -72,7 +92,7 @@ pub unsafe fn translate(root: u64, virt: u64) -> Option<u64> {
         }
         if value & HUGE != 0 {
             if level == 1 {
-                return Some((value & 0x000F_FFFF_FFE0_0000) + (virt & 0x1F_FFFF));
+                return Some((value & HUGE_MASK) + (virt & 0x1F_FFFF));
             }
             return None;
         }

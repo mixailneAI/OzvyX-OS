@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 #![no_std]
 #![no_main]
 #![feature(abi_x86_interrupt)]
@@ -6,6 +7,8 @@ extern crate alloc;
 
 mod arch;
 mod drivers;
+mod fs;
+mod graphics;
 mod log;
 mod mm;
 mod shell;
@@ -21,22 +24,48 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.4 - kernel online");
+    kprintln!("OzvyX OS 0.0.6 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
 
-    if unsafe { mm::vmm::init() } && mm::heap::init() {
-        let probe = Box::new(7u32);
-        kprintln!("mm: cr3 {:#x}, heap ok (box {})", mm::vmm::root(), probe);
-        drop(probe);
+    if unsafe { mm::vmm::init() } {
+        kprintln!("vmm: cr3 {:#x}", mm::vmm::root());
+    } else {
+        kprintln!("vmm: FAILED");
     }
 
-    let now = drivers::rtc::now();
-    kprintln!(
-        "rtc: {:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        now.year, now.month, now.day, now.hour, now.minute, now.second
-    );
+    if mm::heap::init() {
+        let probe = Box::new(7u32);
+        kprintln!("heap: 4 MiB, box {}", probe);
+        drop(probe);
+    } else {
+        kprintln!("heap: FAILED");
+    }
+
+    fs::init();
+    match fs::list("/") {
+        Ok(items) => kprintln!("vfs: mounted, {} root entries", items.len()),
+        Err(e) => kprintln!("vfs: FAILED {}", e.code()),
+    }
+
+    let mut fb_ok = false;
+    if let Some(dev) = drivers::pci::find_display() {
+        drivers::pci::enable_memory(&dev);
+        let lfb = drivers::pci::bar0(&dev);
+        if lfb != 0 && drivers::vbe::available() && drivers::vbe::set_mode(800, 600, 32) {
+            let raw = drivers::vbe::virt_width() as usize;
+            let pitch = if raw == 0 { 800 } else { raw };
+            graphics::splash::begin(lfb, pitch);
+            graphics::splash::progress(20);
+            graphics::splash::label("MEMORY");
+            fb_ok = true;
+            kprintln!("fb: 800x600x32 pitch {}", pitch);
+        }
+    }
+    if !fb_ok {
+        kprintln!("fb: unavailable");
+    }
 
     drivers::pic::init();
     drivers::pit::init();
@@ -44,27 +73,56 @@ pub extern "C" fn kernel_main() -> ! {
     drivers::pic::enable(1);
     drivers::pic::enable(4);
     arch::x86_64::interrupts::enable();
-    kprintln!("pic: irq0 timer, irq1 ps2, irq4 serial");
-    kprintln!("pit: {} Hz", drivers::pit::HZ);
+    kprintln!("pic: irq0 irq1 irq4, pit {} Hz", drivers::pit::HZ);
 
-    let mut shown = 0;
-    while shown < 3 {
+    if fb_ok {
+        graphics::splash::progress(55);
+        graphics::splash::label("DRIVERS");
+    }
+
+    let start = drivers::pit::ticks();
+    let mut step = 0u64;
+    let mut phase = 0usize;
+    loop {
         unsafe { asm!("hlt") };
-        let elapsed = drivers::pit::seconds();
-        if elapsed > shown {
-            shown = elapsed;
-            kprintln!("tick: {} s ({} ticks)", shown, drivers::pit::ticks());
+        let elapsed = drivers::pit::ticks() - start;
+        let current = elapsed / 6;
+        if current != step {
+            step = current;
+            phase = (phase + 1) % 12;
+            if fb_ok {
+                graphics::splash::spin(phase);
+                let pct = 55 + (elapsed * 45 / 240) as u32;
+                graphics::splash::progress(pct);
+                if pct >= 100 {
+                    graphics::splash::label("READY");
+                } else {
+                    graphics::splash::label("FILESYSTEM");
+                }
+            }
+        }
+        if elapsed >= 240 {
+            break;
         }
     }
 
-    kprintln!("stage 3 complete - input ready, type 'help'");
-    kprint!("ozvyx> ");
+    kprintln!("stage 5 complete - vfs online, type 'help'");
+    shell::prompt();
 
+    let mut last = 0u64;
     loop {
         unsafe { asm!("hlt") };
+        let current = drivers::pit::ticks() / 6;
+        if current != last {
+            last = current;
+            phase = (phase + 1) % 12;
+            if fb_ok {
+                graphics::splash::spin(phase);
+            }
+        }
         if let Some(line) = drivers::input::take_line() {
             shell::execute(line.trim());
-            kprint!("ozvyx> ");
+            shell::prompt();
         }
     }
 }

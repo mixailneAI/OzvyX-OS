@@ -1,25 +1,182 @@
 use crate::arch::x86_64::vga;
 use crate::drivers::pit;
-use crate::kprintln;
+use crate::fs::{self, vault_fs};
+use crate::graphics::splash;
 use crate::mm::pmm;
+use crate::{kprint, kprintln};
+use alloc::string::{String, ToString};
+use core::ptr::addr_of_mut;
+
+static mut CWD: String = String::new();
+
+pub fn cwd() -> String {
+    unsafe { (*addr_of_mut!(CWD)).clone() }
+}
+
+fn set_cwd(path: &str) {
+    unsafe { *addr_of_mut!(CWD) = path.to_string() };
+}
+
+pub fn prompt() {
+    kprint!("{}> ", cwd());
+}
+
+fn resolve(arg: &str) -> String {
+    if arg.is_empty() {
+        cwd()
+    } else {
+        fs::normalize(&cwd(), arg)
+    }
+}
+
+fn show(path: &str, depth: usize) {
+    if depth > 3 {
+        return;
+    }
+    if let Ok(items) = fs::list(path) {
+        for item in items {
+            let mut pad = String::new();
+            for _ in 0..depth {
+                pad.push_str("  ");
+            }
+            kprintln!("{}{} [{}] {}", pad, item.name, item.kind, item.size);
+            if item.kind == "dir" {
+                let child = fs::normalize(path, &item.name);
+                show(&child, depth + 1);
+            }
+        }
+    }
+}
 
 pub fn execute(line: &str) {
-    let mut parts = line.splitn(2, ' ');
-    let cmd = parts.next().unwrap_or("");
-    let arg = parts.next().unwrap_or("");
+    let mut split = line.splitn(2, ' ');
+    let cmd = split.next().unwrap_or("");
+    let arg = split.next().unwrap_or("");
     match cmd {
         "" => {}
         "help" => {
-            kprintln!("help   - command list");
-            kprintln!("echo   - print text");
-            kprintln!("clear  - clear vga");
-            kprintln!("ticks  - timer state");
-            kprintln!("mem    - frame stats");
+            kprintln!("ls [path]        list directory");
+            kprintln!("cd <path>        change directory");
+            kprintln!("pwd              current path");
+            kprintln!("cat <file>       print file");
+            kprintln!("write <f> <txt>  overwrite file");
+            kprintln!("touch <file>     create file");
+            kprintln!("mkdir <dir>      create directory");
+            kprintln!("rm <path>        remove");
+            kprintln!("stat <path>      node info");
+            kprintln!("tree [path]      recursive listing");
+            kprintln!("vault-test       probe protected storage");
+            kprintln!("audit            violation log");
+            kprintln!("mem ticks fb splash clear echo");
+        }
+        "pwd" => kprintln!("{}", cwd()),
+        "ls" => {
+            let path = resolve(arg);
+            match fs::list(&path) {
+                Ok(items) => {
+                    if items.is_empty() {
+                        kprintln!("(empty)");
+                    }
+                    for item in items {
+                        kprintln!("{:<16} {:<6} {}", item.name, item.kind, item.size);
+                    }
+                }
+                Err(e) => kprintln!("ls: {}", e.code()),
+            }
+        }
+        "cd" => {
+            let path = if arg.is_empty() { String::from("/") } else { resolve(arg) };
+            match fs::stat(&path) {
+                Ok(s) if s.kind == "dir" => set_cwd(&path),
+                Ok(_) => kprintln!("cd: ENOTDIR"),
+                Err(e) => kprintln!("cd: {}", e.code()),
+            }
+        }
+        "cat" => {
+            let path = resolve(arg);
+            match fs::read(&path) {
+                Ok(bytes) => match core::str::from_utf8(&bytes) {
+                    Ok(text) => kprint!("{}", text),
+                    Err(_) => kprintln!("cat: binary {} bytes", bytes.len()),
+                },
+                Err(e) => kprintln!("cat: {}", e.code()),
+            }
+        }
+        "write" => {
+            let mut parts = arg.splitn(2, ' ');
+            let target = parts.next().unwrap_or("");
+            let body = parts.next().unwrap_or("");
+            if target.is_empty() {
+                kprintln!("write: EINVAL");
+            } else {
+                let path = resolve(target);
+                let mut data = body.as_bytes().to_vec();
+                data.push(b'\n');
+                match fs::write(&path, &data) {
+                    Ok(n) => kprintln!("wrote {} bytes", n),
+                    Err(e) => kprintln!("write: {}", e.code()),
+                }
+            }
+        }
+        "touch" => match fs::make(&resolve(arg), false) {
+            Ok(()) => kprintln!("created"),
+            Err(e) => kprintln!("touch: {}", e.code()),
+        },
+        "mkdir" => match fs::make(&resolve(arg), true) {
+            Ok(()) => kprintln!("created"),
+            Err(e) => kprintln!("mkdir: {}", e.code()),
+        },
+        "rm" => match fs::remove(&resolve(arg)) {
+            Ok(()) => kprintln!("removed"),
+            Err(e) => kprintln!("rm: {}", e.code()),
+        },
+        "stat" => {
+            let path = resolve(arg);
+            match fs::stat(&path) {
+                Ok(s) => kprintln!("{} size {} entries {}", s.kind, s.size, s.entries),
+                Err(e) => kprintln!("stat: {}", e.code()),
+            }
+        }
+        "tree" => {
+            let path = resolve(arg);
+            kprintln!("{}", path);
+            show(&path, 1);
+        }
+        "vault-test" => {
+            for target in ["/ozvyx/vault", "/ozvyx/vault/keys", "/ozvyx/vault/logs/audit.log"] {
+                match fs::read(target) {
+                    Ok(_) => kprintln!("read {} -> BREACH", target),
+                    Err(e) => kprintln!("read {} -> {}", target, e.code()),
+                }
+            }
+            match fs::write("/ozvyx/vault/keys", b"x") {
+                Ok(_) => kprintln!("write -> BREACH"),
+                Err(e) => kprintln!("write -> {}", e.code()),
+            }
+            match fs::list("/ozvyx/vault") {
+                Ok(_) => kprintln!("list -> BREACH"),
+                Err(e) => kprintln!("list -> {}", e.code()),
+            }
+            kprintln!("violations: {}", vault_fs::violations());
+        }
+        "audit" => {
+            let log = vault_fs::entries();
+            if log.is_empty() {
+                kprintln!("(no violations)");
+            }
+            for line in log {
+                kprintln!("{}", line);
+            }
         }
         "echo" => kprintln!("{}", arg),
         "clear" => vga::clear(),
-        "ticks" => kprintln!("{} ticks, {} s", pit::ticks(), pit::seconds()),
         "mem" => kprintln!("{} / {} frames free", pmm::free_frames(), pmm::total_frames()),
+        "ticks" => kprintln!("{} ticks, {} s", pit::ticks(), pit::seconds()),
+        "fb" => {
+            let (base, pitch) = splash::info();
+            kprintln!("lfb {:#x} pitch {}", base, pitch);
+        }
+        "splash" => splash::redraw(),
         _ => kprintln!("unknown: {}", cmd),
     }
 }

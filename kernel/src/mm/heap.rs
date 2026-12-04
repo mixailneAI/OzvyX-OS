@@ -3,7 +3,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::mem::size_of;
 use core::ptr;
 
-pub const HEAP_BASE: u64 = 0x8000_0000;
+pub const HEAP_BASE: u64 = 0x0000_0001_0000_0000;
 const HEAP_PAGES: u64 = 1024;
 const HEAP_SIZE: usize = (HEAP_PAGES * 4096) as usize;
 const ALIGN: usize = 16;
