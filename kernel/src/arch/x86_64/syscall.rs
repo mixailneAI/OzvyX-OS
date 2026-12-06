@@ -21,6 +21,7 @@ pub const SYS_FRAMES: u64 = 2;
 pub const SYS_TICKS: u64 = 3;
 pub const SYS_EXIT: u64 = 4;
 pub const SYS_SETPRIO: u64 = 5;
+pub const SYS_CLOCK: u64 = 6;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -182,6 +183,7 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_WRITE => sys_write(arg0, arg1),
         SYS_FRAMES => pmm::free_frames(),
         SYS_TICKS => pit::ticks(),
+        SYS_CLOCK => crate::drivers::tsc::micros(),
         SYS_EXIT => {
             EXIT_CODE.store(arg0, Ordering::Relaxed);
             if crate::proc::sched::in_user_task() {

@@ -4,9 +4,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 const CHANNEL0: u16 = 0x40;
 const COMMAND: u16 = 0x43;
 const BASE_FREQ: u32 = 1_193_182;
-pub const HZ: u32 = 100;
+pub const HZ: u32 = 1000;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
+
+pub fn ms(value: u64) -> u64 {
+    value * HZ as u64 / 1000
+}
 
 pub fn init() {
     let divisor = (BASE_FREQ / HZ) as u16;

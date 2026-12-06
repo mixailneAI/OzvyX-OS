@@ -11,6 +11,7 @@ mod fs;
 mod graphics;
 mod log;
 mod mm;
+mod perf;
 mod proc;
 mod shell;
 
@@ -67,6 +68,33 @@ fn task_render() {
     }
 }
 
+fn task_perf() {
+    let budget = perf::target();
+    let mut prev = drivers::tsc::micros();
+    let mut deadline = prev + budget;
+    let mut frame = 0;
+    while frame < 120 {
+        let mut acc: u64 = 0;
+        let mut k: u64 = 0;
+        while k < 5000 {
+            acc = acc.wrapping_add(k);
+            k += 1;
+        }
+        if acc == u64::MAX {
+            kprintln!("perf: unreachable");
+        }
+        let now = drivers::tsc::micros();
+        if deadline > now {
+            proc::sched::sleep_us(deadline - now);
+        }
+        let stamp = drivers::tsc::micros();
+        perf::record(stamp.saturating_sub(prev));
+        prev = stamp;
+        deadline += budget;
+        frame += 1;
+    }
+}
+
 fn task_bg() {
     loop {
         core::hint::spin_loop();
@@ -80,7 +108,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.13 - kernel online");
+    kprintln!("OzvyX OS 0.0.15 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -167,6 +195,8 @@ pub extern "C" fn kernel_main() -> ! {
     drivers::pic::enable(4);
     arch::x86_64::interrupts::enable();
     kprintln!("pic: irq0 irq1 irq4, pit {} Hz", drivers::pit::HZ);
+    let ratio = drivers::tsc::calibrate();
+    kprintln!("tsc: {} ticks per us", ratio);
 
     if fb_ok {
         graphics::splash::progress(55);
@@ -179,13 +209,13 @@ pub extern "C" fn kernel_main() -> ! {
     loop {
         unsafe { asm!("hlt") };
         let elapsed = drivers::pit::ticks() - start;
-        let current = elapsed / 6;
+        let current = elapsed / 60;
         if current != step {
             step = current;
             phase = (phase + 1) % 12;
             if fb_ok {
                 graphics::splash::spin(phase);
-                let pct = 55 + (elapsed * 45 / 240) as u32;
+                let pct = 55 + (elapsed * 45 / 2400) as u32;
                 graphics::splash::progress(pct);
                 if pct >= 100 {
                     graphics::splash::label("READY");
@@ -194,7 +224,7 @@ pub extern "C" fn kernel_main() -> ! {
                 }
             }
         }
-        if elapsed >= 240 {
+        if elapsed >= 2400 {
             break;
         }
     }
@@ -212,7 +242,7 @@ pub extern "C" fn kernel_main() -> ! {
     kprintln!("sched: 4 tasks, per-class quantum, hog never yields");
     proc::sched::arm();
     let mark = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark < 100 {
+    while drivers::pit::ticks() - mark < 1000 {
         unsafe { asm!("hlt") };
     }
     kprintln!("sched: hog preempted, shell responsive");
@@ -224,7 +254,7 @@ pub extern "C" fn kernel_main() -> ! {
     let c = proc::spawn_user("uspin", b"user spin: ring3 hog\n", true);
     kprintln!("sched: ring3 pids {:?} {:?} {:?}", a, b, c);
     let mark2 = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark2 < 150 {
+    while drivers::pit::ticks() - mark2 < 1500 {
         unsafe { asm!("hlt") };
     }
     kprintln!("sched: ring3 preempted across address spaces");
@@ -247,7 +277,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("sched: render=rt, bg1/bg2=idle, both spinning");
     let mark3 = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark3 < 120 {
+    while drivers::pit::ticks() - mark3 < 1200 {
         unsafe { asm!("hlt") };
     }
     for p in [b1, b2].into_iter().flatten() {
@@ -255,13 +285,35 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("sched: dispatch latency in ticks");
     proc::sched::latency_report();
-    kprintln!("stage 10 complete - priority scheduling, type 'help'");
+    kprintln!("stage 10 complete - priority scheduling");
+
+    let l1 = proc::sched::spawn("load1", task_bg);
+    let l2 = proc::sched::spawn("load2", task_bg);
+    for p in [l1, l2].into_iter().flatten() {
+        proc::sched::set_class(p, 0, false);
+    }
+    perf::reset();
+    perf::set_target(16667);
+    let pf = proc::sched::spawn("perf60", task_perf);
+    if let Some(p) = pf {
+        proc::sched::set_class(p, 3, false);
+    }
+    kprintln!("perf: 120 frames, 60 fps pacer, 2 idle loaders");
+    let mark4 = drivers::pit::ticks();
+    while drivers::pit::ticks() - mark4 < 4000 {
+        unsafe { asm!("hlt") };
+    }
+    for p in [l1, l2].into_iter().flatten() {
+        proc::sched::kill(p);
+    }
+    perf::report();
+    kprintln!("stage 11 complete - frametime metrics, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;
     loop {
         unsafe { asm!("hlt") };
-        let current = drivers::pit::ticks() / 6;
+        let current = drivers::pit::ticks() / 60;
         if current != last {
             last = current;
             phase = (phase + 1) % 12;

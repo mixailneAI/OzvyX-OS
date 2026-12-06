@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_TASKS: usize = 12;
 const STACK_SIZE: usize = 16384;
-const AGE_CAP: u64 = 100;
+const AGE_CAP: u64 = 1000;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
@@ -38,12 +38,13 @@ impl Class {
     }
 
     fn quantum(self) -> u64 {
-        match self {
-            Class::Realtime => 1,
-            Class::High => 2,
-            Class::Normal => 2,
-            Class::Idle => 4,
-        }
+        let ms = match self {
+            Class::Realtime => 2,
+            Class::High => 4,
+            Class::Normal => 6,
+            Class::Idle => 10,
+        };
+        pit::ms(ms).max(1)
     }
 
     pub fn parse(value: u64) -> Option<Class> {
@@ -62,6 +63,7 @@ pub enum State {
     Empty,
     Ready,
     Running,
+    Sleeping,
     Done,
 }
 
@@ -71,6 +73,7 @@ impl State {
             State::Empty => "empty",
             State::Ready => "ready",
             State::Running => "run",
+            State::Sleeping => "sleep",
             State::Done => "done",
         }
     }
@@ -89,6 +92,7 @@ pub struct Task {
     pub max_latency: u64,
     pub sum_latency: u64,
     pub dispatches: u32,
+    wake_us: u64,
     ready_at: u64,
     ctx: u64,
     kstack: u64,
@@ -112,6 +116,7 @@ static mut TABLE: [Task; MAX_TASKS] = [Task {
     max_latency: 0,
     sum_latency: 0,
     dispatches: 0,
+    wake_us: 0,
     ready_at: 0,
     ctx: 0,
     kstack: 0,
@@ -248,6 +253,7 @@ pub fn init() {
             max_latency: 0,
             sum_latency: 0,
             dispatches: 0,
+            wake_us: 0,
             ready_at: 0,
             ctx: 0,
             kstack: gdt::kernel_stack_top(),
@@ -278,6 +284,7 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
             max_latency: 0,
             sum_latency: 0,
             dispatches: 0,
+            wake_us: 0,
             ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
@@ -304,6 +311,7 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64) -> Opti
             max_latency: 0,
             sum_latency: 0,
             dispatches: 0,
+            wake_us: 0,
             ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
@@ -425,6 +433,17 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
 
     unsafe {
         let now = pit::ticks();
+        let now_us = crate::drivers::tsc::micros();
+        let table_w = addr_of_mut!(TABLE);
+        let mut wslot = 1usize;
+        while wslot < MAX_TASKS {
+            if (*table_w)[wslot].state == State::Sleeping && now_us >= (*table_w)[wslot].wake_us {
+                (*table_w)[wslot].state = State::Ready;
+                (*table_w)[wslot].ready_at = now;
+            }
+            wslot += 1;
+        }
+
         let cur = CURRENT;
         let requested = REQUEST.swap(false, Ordering::Relaxed);
         let urgent = realtime_pending(cur);
@@ -471,6 +490,19 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
     }
 }
 
+pub fn sleep_us(duration_us: u64) {
+    unsafe {
+        if CURRENT == 0 {
+            return;
+        }
+        let table = addr_of_mut!(TABLE);
+        (*table)[CURRENT].wake_us = crate::drivers::tsc::micros() + duration_us;
+        (*table)[CURRENT].state = State::Sleeping;
+    }
+    REQUEST.store(true, Ordering::Relaxed);
+    unsafe { asm!("hlt") };
+}
+
 pub fn yield_now() {
     REQUEST.store(true, Ordering::Relaxed);
     unsafe { asm!("hlt") };
@@ -488,6 +520,7 @@ pub fn kill(pid: u32) -> bool {
             return false;
         }
         (*table)[slot].state = State::Done;
+        (*table)[slot].wake_us = 0;
     }
     true
 }

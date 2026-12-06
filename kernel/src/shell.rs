@@ -75,6 +75,8 @@ pub fn execute(line: &str) {
             kprintln!("run              spawn ring3 process");
             kprintln!("ps               task table");
             kprintln!("lat              dispatch latency");
+            kprintln!("perf             frametime stats");
+            kprintln!("clock            microsecond uptime");
             kprintln!("prio <pid> <0-3> set class");
             kprintln!("kill <pid>       terminate task");
             kprintln!("hog              spin counter");
@@ -87,6 +89,8 @@ pub fn execute(line: &str) {
         }
         "ps" => crate::proc::sched::report(),
         "lat" => crate::proc::sched::latency_report(),
+        "perf" => crate::perf::report(),
+        "clock" => kprintln!("{} us ({} ticks/us)", crate::drivers::tsc::micros(), crate::drivers::tsc::per_us()),
         "prio" => {
             let mut parts = arg.splitn(2, ' ');
             let pid = parts.next().unwrap_or("").parse::<u32>();
