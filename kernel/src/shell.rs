@@ -73,8 +73,23 @@ pub fn execute(line: &str) {
             kprintln!("audit            violation log");
             kprintln!("mount            mount points");
             kprintln!("run              spawn ring3 process");
+            kprintln!("ps               task table");
+            kprintln!("verify           integrity scan");
+            kprintln!("repair           restore system nodes");
+            kprintln!("selftest         damage + repair drill");
             kprintln!("mem ticks fb splash clear echo");
         }
+        "ps" => crate::proc::sched::report(),
+        "verify" => {
+            let r = crate::fs::integrity::scan();
+            kprintln!("checked {} missing {} altered {}", r.total, r.missing, r.altered);
+            kprintln!("repairs {} failures {}", crate::fs::integrity::repairs(), crate::fs::integrity::failures());
+        }
+        "repair" => {
+            let n = crate::fs::integrity::repair();
+            kprintln!("restored {} nodes", n);
+        }
+        "selftest" => crate::fs::integrity::selftest(),
         "run" => {
             let code = crate::proc::spawn_demo();
             kprintln!("proc: exited with {}", code);

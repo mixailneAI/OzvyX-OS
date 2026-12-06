@@ -1,3 +1,5 @@
+pub mod sched;
+
 use crate::arch::x86_64::syscall::{self, USER_BASE};
 use crate::kprintln;
 use crate::mm::{paging, pmm, vmm};
@@ -75,6 +77,7 @@ unsafe fn destroy_space(root: u64) {
 pub fn spawn_demo() -> u64 {
     unsafe {
         let kernel_root = vmm::root();
+        let before = pmm::free_frames();
         let root = match build_space() {
             Some(value) => value,
             None => {
@@ -82,7 +85,6 @@ pub fn spawn_demo() -> u64 {
                 return u64::MAX;
             }
         };
-        let before = pmm::free_frames();
         kprintln!("proc: cr3 {:#x} entry {:#x}", root, CODE_VA);
         syscall::reset_exit();
         paging::activate(root);

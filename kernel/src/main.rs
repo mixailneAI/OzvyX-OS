@@ -18,6 +18,33 @@ use alloc::boxed::Box;
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+fn task_alpha() {
+    let mut i = 0;
+    while i < 3 {
+        kprintln!("  alpha {}", i);
+        proc::sched::yield_now();
+        i += 1;
+    }
+}
+
+fn task_beta() {
+    let mut i = 0;
+    while i < 3 {
+        kprintln!("  beta  {}", i);
+        proc::sched::yield_now();
+        i += 1;
+    }
+}
+
+fn task_gamma() {
+    let mut i = 0;
+    while i < 3 {
+        kprintln!("  gamma {}", i);
+        proc::sched::yield_now();
+        i += 1;
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
     unsafe { arch::x86_64::entry::zero_bss() };
@@ -25,7 +52,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.8 - kernel online");
+    kprintln!("OzvyX OS 0.0.10 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -76,6 +103,15 @@ pub extern "C" fn kernel_main() -> ! {
     match fs::list("/") {
         Ok(items) => kprintln!("vfs: mounted, {} root entries", items.len()),
         Err(e) => kprintln!("vfs: FAILED {}", e.code()),
+    }
+
+    let report = fs::integrity::scan();
+    if report.missing == 0 && report.altered == 0 {
+        kprintln!("integrity: {} nodes verified", report.total);
+    } else {
+        kprintln!("integrity: missing {} altered {}", report.missing, report.altered);
+        let fixed = fs::integrity::repair();
+        kprintln!("integrity: restored {} nodes", fixed);
     }
 
     let mut fb_ok = false;
@@ -138,7 +174,17 @@ pub extern "C" fn kernel_main() -> ! {
     kprintln!("stage 6 - entering ring3");
     let exit = proc::spawn_demo();
     kprintln!("proc: exited with {}", exit);
-    kprintln!("stage 6 complete - isolation verified, type 'help'");
+    kprintln!("stage 6 complete - isolation verified");
+
+    proc::sched::init();
+    proc::sched::spawn("alpha", task_alpha);
+    proc::sched::spawn("beta", task_beta);
+    proc::sched::spawn("gamma", task_gamma);
+    kprintln!("sched: 3 tasks spawned, round-robin");
+    proc::sched::run();
+    kprintln!("sched: all tasks done");
+    proc::sched::report();
+    kprintln!("stage 7a complete - type 'help'");
     shell::prompt();
 
     let mut last = 0u64;
