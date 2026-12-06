@@ -6,7 +6,7 @@ use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-pub const MAX_TASKS: usize = 8;
+pub const MAX_TASKS: usize = 12;
 const STACK_SIZE: usize = 16384;
 const AGE_CAP: u64 = 100;
 
@@ -390,20 +390,17 @@ unsafe fn realtime_pending(cur: usize) -> bool {
     false
 }
 
-unsafe fn pick_next(cur: usize, skip_self: bool) -> usize {
+unsafe fn pick_next(cur: usize) -> usize {
     let table = addr_of!(TABLE);
     let now = pit::ticks();
     let mut best = cur;
     let mut best_score = i64::MIN;
     let mut step = 1usize;
-    while step <= MAX_TASKS {
+    while step < MAX_TASKS {
         let slot = (cur + step) % MAX_TASKS;
         step += 1;
-        if skip_self && slot == cur {
-            continue;
-        }
         let task = &(*table)[slot];
-        if task.state != State::Ready && task.state != State::Running {
+        if task.state != State::Ready {
             continue;
         }
         let wait = now.saturating_sub(task.ready_at);
@@ -435,7 +432,7 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
             return frame;
         }
 
-        let next = pick_next(cur, requested);
+        let next = pick_next(cur);
         let table = addr_of_mut!(TABLE);
         DEADLINE = now + (*table)[next].class.quantum();
         if next == cur {

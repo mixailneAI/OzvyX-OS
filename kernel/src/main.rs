@@ -209,7 +209,7 @@ pub extern "C" fn kernel_main() -> ! {
     proc::sched::spawn("beta", task_beta);
     proc::sched::spawn("gamma", task_gamma);
     proc::sched::spawn("hog", task_hog);
-    kprintln!("sched: 4 tasks, quantum {} ticks, hog never yields", 2);
+    kprintln!("sched: 4 tasks, per-class quantum, hog never yields");
     proc::sched::arm();
     let mark = drivers::pit::ticks();
     while drivers::pit::ticks() - mark < 100 {
