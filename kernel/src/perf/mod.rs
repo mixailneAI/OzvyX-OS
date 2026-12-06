@@ -100,7 +100,7 @@ pub fn report() {
     }
     let target = TARGET.load(Ordering::Relaxed);
     let missed = MISSED.load(Ordering::Relaxed);
-    kprintln!("perf: target {} us = {} fps", target, 1_000_000 / target);
+    kprintln!("perf: target {} us = {} fps", target, (1_000_000 + target / 2) / target);
     kprintln!("perf: frames {} late {} = {}%", count, missed, missed * 100 / count);
     let over = OVER.load(Ordering::Relaxed);
     kprintln!("perf: over budget {} = {}%", over, over * 100 / count);

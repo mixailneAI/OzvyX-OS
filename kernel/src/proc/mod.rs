@@ -1,3 +1,4 @@
+pub mod elf;
 pub mod sched;
 
 use crate::arch::x86_64::syscall::{self, USER_BASE};
@@ -139,5 +140,25 @@ pub fn spawn_demo() -> u64 {
         destroy_space(root);
         kprintln!("proc: frames reclaimed {}", pmm::free_frames() == before);
         code
+    }
+}
+
+pub const DEMO: &[u8] = include_bytes!("../../../build/demo.elf");
+
+pub unsafe fn new_user_root() -> Option<u64> {
+    let root = pmm::alloc()?;
+    let shared = ptr::read_volatile(vmm::root() as *const u64);
+    ptr::write_volatile(root as *mut u64, shared);
+    Some(root)
+}
+
+pub fn spawn_elf(name: &'static str, bytes: &[u8]) -> Option<u32> {
+    let image = elf::load(bytes)?;
+    match sched::attach(name, image.root, image.entry, image.stack_top) {
+        Some(pid) => Some(pid),
+        None => {
+            unsafe { destroy_space(image.root) };
+            None
+        }
     }
 }

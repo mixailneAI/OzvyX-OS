@@ -73,7 +73,7 @@ fn task_perf() {
     let mut prev = drivers::tsc::micros();
     let mut deadline = prev + budget;
     let mut frame = 0;
-    while frame < 120 {
+    while frame < 60 {
         let mut acc: u64 = 0;
         let mut k: u64 = 0;
         while k < 5000 {
@@ -108,7 +108,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.15 - kernel online");
+    kprintln!("OzvyX OS 0.0.16 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -215,7 +215,7 @@ pub extern "C" fn kernel_main() -> ! {
             phase = (phase + 1) % 12;
             if fb_ok {
                 graphics::splash::spin(phase);
-                let pct = 55 + (elapsed * 45 / 2400) as u32;
+                let pct = 55 + (elapsed * 45 / 600) as u32;
                 graphics::splash::progress(pct);
                 if pct >= 100 {
                     graphics::splash::label("READY");
@@ -224,7 +224,7 @@ pub extern "C" fn kernel_main() -> ! {
                 }
             }
         }
-        if elapsed >= 2400 {
+        if elapsed >= 600 {
             break;
         }
     }
@@ -242,7 +242,7 @@ pub extern "C" fn kernel_main() -> ! {
     kprintln!("sched: 4 tasks, per-class quantum, hog never yields");
     proc::sched::arm();
     let mark = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark < 1000 {
+    while drivers::pit::ticks() - mark < 200 {
         unsafe { asm!("hlt") };
     }
     kprintln!("sched: hog preempted, shell responsive");
@@ -254,7 +254,7 @@ pub extern "C" fn kernel_main() -> ! {
     let c = proc::spawn_user("uspin", b"user spin: ring3 hog\n", true);
     kprintln!("sched: ring3 pids {:?} {:?} {:?}", a, b, c);
     let mark2 = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark2 < 1500 {
+    while drivers::pit::ticks() - mark2 < 300 {
         unsafe { asm!("hlt") };
     }
     kprintln!("sched: ring3 preempted across address spaces");
@@ -277,7 +277,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("sched: render=rt, bg1/bg2=idle, both spinning");
     let mark3 = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark3 < 1200 {
+    while drivers::pit::ticks() - mark3 < 300 {
         unsafe { asm!("hlt") };
     }
     for p in [b1, b2].into_iter().flatten() {
@@ -298,16 +298,32 @@ pub extern "C" fn kernel_main() -> ! {
     if let Some(p) = pf {
         proc::sched::set_class(p, 3, false);
     }
-    kprintln!("perf: 120 frames, 60 fps pacer, 2 idle loaders");
+    kprintln!("perf: 60 frames, 60 fps pacer, 2 idle loaders");
     let mark4 = drivers::pit::ticks();
-    while drivers::pit::ticks() - mark4 < 4000 {
+    while drivers::pit::ticks() - mark4 < 1300 {
         unsafe { asm!("hlt") };
     }
     for p in [l1, l2].into_iter().flatten() {
         proc::sched::kill(p);
     }
     perf::report();
-    kprintln!("stage 11 complete - frametime metrics, type 'help'");
+    kprintln!("stage 12 complete - frametime metrics");
+
+    proc::elf::describe(proc::DEMO);
+    let elf_pid = proc::spawn_elf("elfdemo", proc::DEMO);
+    kprintln!("elf: spawned {:?}", elf_pid);
+    let mut corrupt = alloc::vec::Vec::from(proc::DEMO);
+    if !corrupt.is_empty() {
+        corrupt[0] = 0;
+    }
+    kprintln!("elf: corrupt rejected {}", proc::elf::load(&corrupt).is_none());
+    let mark5 = drivers::pit::ticks();
+    while drivers::pit::ticks() - mark5 < 200 {
+        unsafe { asm!("hlt") };
+    }
+    let freed2 = proc::sched::reap();
+    kprintln!("elf: reaped {} spaces", freed2);
+    kprintln!("stage 13 complete - elf loader, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

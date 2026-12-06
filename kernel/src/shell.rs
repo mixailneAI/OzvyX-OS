@@ -76,6 +76,7 @@ pub fn execute(line: &str) {
             kprintln!("ps               task table");
             kprintln!("lat              dispatch latency");
             kprintln!("perf             frametime stats");
+            kprintln!("elf              load real ELF binary");
             kprintln!("clock            microsecond uptime");
             kprintln!("prio <pid> <0-3> set class");
             kprintln!("kill <pid>       terminate task");
@@ -90,6 +91,10 @@ pub fn execute(line: &str) {
         "ps" => crate::proc::sched::report(),
         "lat" => crate::proc::sched::latency_report(),
         "perf" => crate::perf::report(),
+        "elf" => match crate::proc::spawn_elf("elfrun", crate::proc::DEMO) {
+            Some(pid) => kprintln!("elf: pid {}", pid),
+            None => kprintln!("elf: load refused"),
+        },
         "clock" => kprintln!("{} us ({} ticks/us)", crate::drivers::tsc::micros(), crate::drivers::tsc::per_us()),
         "prio" => {
             let mut parts = arg.splitn(2, ' ');

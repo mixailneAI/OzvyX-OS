@@ -90,7 +90,7 @@ handler_code!(invalid_tss, 10);
 handler_code!(segment_not_present, 11);
 handler_code!(stack_segment, 12);
 handler_code!(general_protection, 13);
-handler_code!(page_fault, 14);
+
 handler_plain!(x87_exception, 16);
 handler_code!(alignment_check, 17);
 handler_plain!(machine_check, 18);
@@ -151,6 +151,18 @@ pub fn init() {
             base: addr_of!(IDT) as u64,
         };
         asm!("lidt [{}]", in(reg) &pointer, options(nostack, preserves_flags));
+    }
+}
+
+extern "x86-interrupt" fn page_fault(frame: ExceptionFrame, code: u64) {
+    let cr2: u64;
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags)); }
+    kprintln!(
+        "exception 14 code {:#x} cr2 {:#x} rip {:#x} cs {:#x} - halted",
+        code, cr2, frame.rip, frame.cs
+    );
+    loop {
+        unsafe { asm!("hlt") };
     }
 }
 
