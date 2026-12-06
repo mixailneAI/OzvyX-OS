@@ -56,6 +56,23 @@ fn task_gamma() {
     }
 }
 
+fn task_render() {
+    let mut i = 0;
+    while i < 4 {
+        let before = drivers::pit::ticks();
+        proc::sched::yield_now();
+        let after = drivers::pit::ticks();
+        kprintln!("  render {} resume {} ticks", i, after.saturating_sub(before));
+        i += 1;
+    }
+}
+
+fn task_bg() {
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
     unsafe { arch::x86_64::entry::zero_bss() };
@@ -63,7 +80,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.12 - kernel online");
+    kprintln!("OzvyX OS 0.0.13 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -217,7 +234,28 @@ pub extern "C" fn kernel_main() -> ! {
     }
     let freed = proc::sched::reap();
     kprintln!("sched: reaped {} address spaces", freed);
-    kprintln!("stage 9 complete - ring3 scheduling, type 'help'");
+    kprintln!("stage 9 complete - ring3 scheduling");
+
+    let r = proc::sched::spawn("render", task_render);
+    let b1 = proc::sched::spawn("bg1", task_bg);
+    let b2 = proc::sched::spawn("bg2", task_bg);
+    if let Some(p) = r {
+        proc::sched::set_class(p, 3, false);
+    }
+    for p in [b1, b2].into_iter().flatten() {
+        proc::sched::set_class(p, 0, false);
+    }
+    kprintln!("sched: render=rt, bg1/bg2=idle, both spinning");
+    let mark3 = drivers::pit::ticks();
+    while drivers::pit::ticks() - mark3 < 120 {
+        unsafe { asm!("hlt") };
+    }
+    for p in [b1, b2].into_iter().flatten() {
+        proc::sched::kill(p);
+    }
+    kprintln!("sched: dispatch latency in ticks");
+    proc::sched::latency_report();
+    kprintln!("stage 10 complete - priority scheduling, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

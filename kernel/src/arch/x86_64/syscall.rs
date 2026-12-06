@@ -20,6 +20,7 @@ pub const SYS_WRITE: u64 = 1;
 pub const SYS_FRAMES: u64 = 2;
 pub const SYS_TICKS: u64 = 3;
 pub const SYS_EXIT: u64 = 4;
+pub const SYS_SETPRIO: u64 = 5;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -188,6 +189,14 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
                 0
             } else {
                 unsafe { ozvyx_exit_to_kernel() }
+            }
+        }
+        SYS_SETPRIO => {
+            let restricted = crate::proc::sched::in_user_task();
+            if crate::proc::sched::set_class(arg0 as u32, arg1, restricted) {
+                0
+            } else {
+                DENIED
             }
         }
         _ => DENIED,

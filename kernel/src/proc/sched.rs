@@ -8,7 +8,54 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_TASKS: usize = 8;
 const STACK_SIZE: usize = 16384;
-const QUANTUM: u64 = 2;
+const AGE_CAP: u64 = 100;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    Idle = 0,
+    Normal = 1,
+    High = 2,
+    Realtime = 3,
+}
+
+impl Class {
+    pub fn label(self) -> &'static str {
+        match self {
+            Class::Idle => "idle",
+            Class::Normal => "norm",
+            Class::High => "high",
+            Class::Realtime => "rt",
+        }
+    }
+
+    fn weight(self) -> i64 {
+        match self {
+            Class::Idle => 0,
+            Class::Normal => 10,
+            Class::High => 30,
+            Class::Realtime => 100,
+        }
+    }
+
+    fn quantum(self) -> u64 {
+        match self {
+            Class::Realtime => 1,
+            Class::High => 2,
+            Class::Normal => 2,
+            Class::Idle => 4,
+        }
+    }
+
+    pub fn parse(value: u64) -> Option<Class> {
+        match value {
+            0 => Some(Class::Idle),
+            1 => Some(Class::Normal),
+            2 => Some(Class::High),
+            3 => Some(Class::Realtime),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
@@ -36,8 +83,13 @@ pub struct Task {
     pub state: State,
     pub entry: fn(),
     pub ring: u8,
+    pub class: Class,
     pub cr3: u64,
     pub exit: u64,
+    pub max_latency: u64,
+    pub sum_latency: u64,
+    pub dispatches: u32,
+    ready_at: u64,
     ctx: u64,
     kstack: u64,
     switches: u32,
@@ -54,8 +106,13 @@ static mut TABLE: [Task; MAX_TASKS] = [Task {
     state: State::Empty,
     entry: || {},
     ring: 0,
+    class: Class::Normal,
     cr3: 0,
     exit: 0,
+    max_latency: 0,
+    sum_latency: 0,
+    dispatches: 0,
+    ready_at: 0,
     ctx: 0,
     kstack: 0,
     switches: 0,
@@ -185,8 +242,13 @@ pub fn init() {
             state: State::Running,
             entry: || {},
             ring: 0,
+            class: Class::High,
             cr3: 0,
             exit: 0,
+            max_latency: 0,
+            sum_latency: 0,
+            dispatches: 0,
+            ready_at: 0,
             ctx: 0,
             kstack: gdt::kernel_stack_top(),
             switches: 0,
@@ -210,8 +272,13 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
             state: State::Ready,
             entry,
             ring: 0,
+            class: Class::Normal,
             cr3: 0,
             exit: 0,
+            max_latency: 0,
+            sum_latency: 0,
+            dispatches: 0,
+            ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
             switches: 0,
@@ -231,8 +298,13 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64) -> Opti
             state: State::Ready,
             entry: || {},
             ring: 3,
+            class: Class::Normal,
             cr3,
             exit: 0,
+            max_latency: 0,
+            sum_latency: 0,
+            dispatches: 0,
+            ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
             switches: 0,
@@ -240,6 +312,46 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64) -> Opti
         };
     }
     Some(slot as u32)
+}
+
+pub fn set_class(pid: u32, value: u64, restricted: bool) -> bool {
+    let class = match Class::parse(value) {
+        Some(c) => c,
+        None => return false,
+    };
+    let slot = pid as usize;
+    if slot >= MAX_TASKS {
+        return false;
+    }
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        let state = (*table)[slot].state;
+        if state == State::Empty || state == State::Done {
+            return false;
+        }
+        if restricted {
+            if slot != CURRENT || class > (*table)[slot].class {
+                return false;
+            }
+        }
+        (*table)[slot].class = class;
+    }
+    true
+}
+
+pub fn class_of(pid: u32) -> Option<Class> {
+    let slot = pid as usize;
+    if slot >= MAX_TASKS {
+        return None;
+    }
+    unsafe {
+        let task = &(*addr_of!(TABLE))[slot];
+        if task.state == State::Empty {
+            None
+        } else {
+            Some(task.class)
+        }
+    }
 }
 
 pub fn arm() {
@@ -262,18 +374,47 @@ pub fn finish_current(code: u64) {
     }
 }
 
-unsafe fn pick_next(current: usize) -> usize {
+unsafe fn realtime_pending(cur: usize) -> bool {
     let table = addr_of!(TABLE);
+    if (*table)[cur].class == Class::Realtime {
+        return false;
+    }
+    let mut slot = 1usize;
+    while slot < MAX_TASKS {
+        let task = &(*table)[slot];
+        if task.state == State::Ready && task.class == Class::Realtime {
+            return true;
+        }
+        slot += 1;
+    }
+    false
+}
+
+unsafe fn pick_next(cur: usize, skip_self: bool) -> usize {
+    let table = addr_of!(TABLE);
+    let now = pit::ticks();
+    let mut best = cur;
+    let mut best_score = i64::MIN;
     let mut step = 1usize;
     while step <= MAX_TASKS {
-        let slot = (current + step) % MAX_TASKS;
-        let state = (*table)[slot].state;
-        if state == State::Ready || state == State::Running {
-            return slot;
-        }
+        let slot = (cur + step) % MAX_TASKS;
         step += 1;
+        if skip_self && slot == cur {
+            continue;
+        }
+        let task = &(*table)[slot];
+        if task.state != State::Ready && task.state != State::Running {
+            continue;
+        }
+        let wait = now.saturating_sub(task.ready_at);
+        let age = if wait > AGE_CAP { AGE_CAP as i64 } else { wait as i64 };
+        let score = task.class.weight() + age;
+        if score > best_score {
+            best_score = score;
+            best = slot;
+        }
     }
-    current
+    best
 }
 
 #[no_mangle]
@@ -287,26 +428,36 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
 
     unsafe {
         let now = pit::ticks();
+        let cur = CURRENT;
         let requested = REQUEST.swap(false, Ordering::Relaxed);
-        if !requested && now < DEADLINE {
+        let urgent = realtime_pending(cur);
+        if !requested && !urgent && now < DEADLINE {
             return frame;
         }
 
-        let cur = CURRENT;
-        let next = pick_next(cur);
-        DEADLINE = now + QUANTUM;
+        let next = pick_next(cur, requested);
+        let table = addr_of_mut!(TABLE);
+        DEADLINE = now + (*table)[next].class.quantum();
         if next == cur {
             return frame;
         }
 
-        let table = addr_of_mut!(TABLE);
         if (*table)[cur].state == State::Running {
             (*table)[cur].state = State::Ready;
+            (*table)[cur].ready_at = now;
         }
         (*table)[cur].ctx = frame;
+
+        let latency = now.saturating_sub((*table)[next].ready_at);
+        if latency > (*table)[next].max_latency {
+            (*table)[next].max_latency = latency;
+        }
+        (*table)[next].sum_latency += latency;
+        (*table)[next].dispatches += 1;
         (*table)[next].state = State::Running;
         (*table)[next].switches += 1;
         (*table)[next].slices += 1;
+        (*table)[next].ready_at = now;
         CURRENT = next;
 
         let kstack = (*table)[next].kstack;
@@ -361,21 +512,6 @@ pub fn reap() -> usize {
     freed
 }
 
-pub fn pending() -> bool {
-    unsafe {
-        let table = addr_of!(TABLE);
-        let mut slot = 1usize;
-        while slot < MAX_TASKS {
-            let state = (*table)[slot].state;
-            if state == State::Ready || state == State::Running {
-                return true;
-            }
-            slot += 1;
-        }
-    }
-    false
-}
-
 pub fn report() {
     unsafe {
         let table = addr_of!(TABLE);
@@ -384,8 +520,27 @@ pub fn report() {
             let t = &(*table)[slot];
             if t.state != State::Empty {
                 kprintln!(
-                    "{:<3} {:<8} r{} {:<5} sw{:<4} sl{:<4} {:#x}",
-                    t.pid, t.name, t.ring, t.state.label(), t.switches, t.slices, t.cr3
+                    "{:<3} {:<8} r{} {:<5} {:<5} sw{:<4} sl{:<4} {:#x}",
+                    t.pid, t.name, t.ring, t.class.label(), t.state.label(),
+                    t.switches, t.slices, t.cr3
+                );
+            }
+            slot += 1;
+        }
+    }
+}
+
+pub fn latency_report() {
+    unsafe {
+        let table = addr_of!(TABLE);
+        let mut slot = 0usize;
+        while slot < MAX_TASKS {
+            let t = &(*table)[slot];
+            if t.state != State::Empty && t.dispatches > 0 {
+                kprintln!(
+                    "{:<3} {:<8} {:<5} max {:<4} avg {}",
+                    t.pid, t.name, t.class.label(), t.max_latency,
+                    t.sum_latency / t.dispatches as u64
                 );
             }
             slot += 1;

@@ -95,13 +95,18 @@ pub fn spawn_user(name: &'static str, message: &[u8], spin: bool) -> Option<u32>
         let code = pmm::alloc()?;
         let data = pmm::alloc()?;
         let stack = pmm::alloc()?;
-        if !paging::map_4k(root, CODE_VA, code, flags) {
-            return None;
-        }
-        if !paging::map_4k(root, DATA_VA, data, flags) {
-            return None;
-        }
-        if !paging::map_4k(root, STACK_VA, stack, flags) {
+        let ok_code = paging::map_4k(root, CODE_VA, code, flags);
+        let ok_data = ok_code && paging::map_4k(root, DATA_VA, data, flags);
+        let ok_stack = ok_data && paging::map_4k(root, STACK_VA, stack, flags);
+        if !ok_stack {
+            if !ok_code {
+                pmm::free(code);
+            }
+            if !ok_data {
+                pmm::free(data);
+            }
+            pmm::free(stack);
+            destroy_space(root);
             return None;
         }
 

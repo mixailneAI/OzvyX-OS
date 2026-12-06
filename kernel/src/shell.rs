@@ -74,6 +74,8 @@ pub fn execute(line: &str) {
             kprintln!("mount            mount points");
             kprintln!("run              spawn ring3 process");
             kprintln!("ps               task table");
+            kprintln!("lat              dispatch latency");
+            kprintln!("prio <pid> <0-3> set class");
             kprintln!("kill <pid>       terminate task");
             kprintln!("hog              spin counter");
             kprintln!("reap             free dead address spaces");
@@ -84,6 +86,22 @@ pub fn execute(line: &str) {
             kprintln!("mem ticks fb splash clear echo");
         }
         "ps" => crate::proc::sched::report(),
+        "lat" => crate::proc::sched::latency_report(),
+        "prio" => {
+            let mut parts = arg.splitn(2, ' ');
+            let pid = parts.next().unwrap_or("").parse::<u32>();
+            let cls = parts.next().unwrap_or("").parse::<u64>();
+            match (pid, cls) {
+                (Ok(p), Ok(c)) => {
+                    if crate::proc::sched::set_class(p, c, false) {
+                        kprintln!("pid {} class {}", p, c);
+                    } else {
+                        kprintln!("prio: refused");
+                    }
+                }
+                _ => kprintln!("usage: prio <pid> <0-3>"),
+            }
+        },
         "hog" => kprintln!("hog spins {}", crate::hog_spins()),
         "reap" => kprintln!("reaped {} spaces", crate::proc::sched::reap()),
         "uspawn" => match crate::proc::spawn_user("shell3", b"shell spawned ring3\n", false) {
