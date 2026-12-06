@@ -22,8 +22,21 @@ fn task_alpha() {
     let mut i = 0;
     while i < 3 {
         kprintln!("  alpha {}", i);
-        proc::sched::yield_now();
         i += 1;
+    }
+}
+
+static HOG_SPINS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn hog_spins() -> u64 {
+    HOG_SPINS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+fn task_hog() {
+    kprintln!("  hog: spinning without yield, 'kill 4' to stop");
+    loop {
+        HOG_SPINS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        core::hint::spin_loop();
     }
 }
 
@@ -31,7 +44,6 @@ fn task_beta() {
     let mut i = 0;
     while i < 3 {
         kprintln!("  beta  {}", i);
-        proc::sched::yield_now();
         i += 1;
     }
 }
@@ -40,7 +52,6 @@ fn task_gamma() {
     let mut i = 0;
     while i < 3 {
         kprintln!("  gamma {}", i);
-        proc::sched::yield_now();
         i += 1;
     }
 }
@@ -52,7 +63,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.10 - kernel online");
+    kprintln!("OzvyX OS 0.0.11 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -180,11 +191,16 @@ pub extern "C" fn kernel_main() -> ! {
     proc::sched::spawn("alpha", task_alpha);
     proc::sched::spawn("beta", task_beta);
     proc::sched::spawn("gamma", task_gamma);
-    kprintln!("sched: 3 tasks spawned, round-robin");
-    proc::sched::run();
-    kprintln!("sched: all tasks done");
+    proc::sched::spawn("hog", task_hog);
+    kprintln!("sched: 4 tasks, quantum {} ticks, hog never yields", 2);
+    proc::sched::arm();
+    let mark = drivers::pit::ticks();
+    while drivers::pit::ticks() - mark < 100 {
+        unsafe { asm!("hlt") };
+    }
+    kprintln!("sched: hog preempted, shell responsive");
     proc::sched::report();
-    kprintln!("stage 7a complete - type 'help'");
+    kprintln!("stage 8 complete - preemption verified, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

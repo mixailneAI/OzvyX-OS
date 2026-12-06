@@ -74,12 +74,25 @@ pub fn execute(line: &str) {
             kprintln!("mount            mount points");
             kprintln!("run              spawn ring3 process");
             kprintln!("ps               task table");
+            kprintln!("kill <pid>       terminate task");
+            kprintln!("hog              spin counter");
             kprintln!("verify           integrity scan");
             kprintln!("repair           restore system nodes");
             kprintln!("selftest         damage + repair drill");
             kprintln!("mem ticks fb splash clear echo");
         }
         "ps" => crate::proc::sched::report(),
+        "hog" => kprintln!("hog spins {}", crate::hog_spins()),
+        "kill" => match arg.parse::<u32>() {
+            Ok(pid) => {
+                if crate::proc::sched::kill(pid) {
+                    kprintln!("killed {}", pid);
+                } else {
+                    kprintln!("kill: refused {}", pid);
+                }
+            }
+            Err(_) => kprintln!("usage: kill <pid>"),
+        },
         "verify" => {
             let r = crate::fs::integrity::scan();
             kprintln!("checked {} missing {} altered {}", r.total, r.missing, r.altered);

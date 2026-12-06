@@ -101,6 +101,13 @@ extern "x86-interrupt" fn timer_irq(_frame: ExceptionFrame) {
     pic::eoi(0);
 }
 
+pub fn set_handler(vector: usize, handler: u64) {
+    unsafe {
+        let idt = addr_of_mut!(IDT);
+        (*idt)[vector].set(handler);
+    }
+}
+
 extern "x86-interrupt" fn keyboard_irq(_frame: ExceptionFrame) {
     keyboard::handle();
     pic::eoi(1);
