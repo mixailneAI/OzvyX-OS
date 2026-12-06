@@ -162,6 +162,10 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
     }
 }
 
+pub fn set_kernel_rsp(top: u64) {
+    unsafe { CPU.kernel_rsp = top };
+}
+
 pub fn reset_exit() {
     EXIT_CODE.store(0, Ordering::Relaxed);
 }
@@ -179,7 +183,12 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_TICKS => pit::ticks(),
         SYS_EXIT => {
             EXIT_CODE.store(arg0, Ordering::Relaxed);
-            unsafe { ozvyx_exit_to_kernel() }
+            if crate::proc::sched::in_user_task() {
+                crate::proc::sched::finish_current(arg0);
+                0
+            } else {
+                unsafe { ozvyx_exit_to_kernel() }
+            }
         }
         _ => DENIED,
     }

@@ -76,6 +76,8 @@ pub fn execute(line: &str) {
             kprintln!("ps               task table");
             kprintln!("kill <pid>       terminate task");
             kprintln!("hog              spin counter");
+            kprintln!("reap             free dead address spaces");
+            kprintln!("uspawn           spawn ring3 process");
             kprintln!("verify           integrity scan");
             kprintln!("repair           restore system nodes");
             kprintln!("selftest         damage + repair drill");
@@ -83,6 +85,11 @@ pub fn execute(line: &str) {
         }
         "ps" => crate::proc::sched::report(),
         "hog" => kprintln!("hog spins {}", crate::hog_spins()),
+        "reap" => kprintln!("reaped {} spaces", crate::proc::sched::reap()),
+        "uspawn" => match crate::proc::spawn_user("shell3", b"shell spawned ring3\n", false) {
+            Some(pid) => kprintln!("spawned pid {}", pid),
+            None => kprintln!("spawn: no free slot"),
+        },
         "kill" => match arg.parse::<u32>() {
             Ok(pid) => {
                 if crate::proc::sched::kill(pid) {

@@ -95,6 +95,10 @@ pub fn init() {
     }
 }
 
+pub fn set_rsp0(top: u64) {
+    unsafe { TSS.rsp0 = top };
+}
+
 pub fn loaded() -> bool {
     unsafe {
         let value: u16;

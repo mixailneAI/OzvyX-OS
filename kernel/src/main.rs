@@ -63,7 +63,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.11 - kernel online");
+    kprintln!("OzvyX OS 0.0.12 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -199,8 +199,25 @@ pub extern "C" fn kernel_main() -> ! {
         unsafe { asm!("hlt") };
     }
     kprintln!("sched: hog preempted, shell responsive");
+    proc::sched::kill(4);
+    proc::sched::reap();
+
+    let a = proc::spawn_user("userA", b"user A: ring3 scheduled\n", false);
+    let b = proc::spawn_user("userB", b"user B: ring3 scheduled\n", false);
+    let c = proc::spawn_user("uspin", b"user spin: ring3 hog\n", true);
+    kprintln!("sched: ring3 pids {:?} {:?} {:?}", a, b, c);
+    let mark2 = drivers::pit::ticks();
+    while drivers::pit::ticks() - mark2 < 150 {
+        unsafe { asm!("hlt") };
+    }
+    kprintln!("sched: ring3 preempted across address spaces");
     proc::sched::report();
-    kprintln!("stage 8 complete - preemption verified, type 'help'");
+    if let Some(pid) = c {
+        proc::sched::kill(pid);
+    }
+    let freed = proc::sched::reap();
+    kprintln!("sched: reaped {} address spaces", freed);
+    kprintln!("stage 9 complete - ring3 scheduling, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

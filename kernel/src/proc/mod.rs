@@ -66,12 +66,52 @@ unsafe fn free_tree(frame: u64, depth: usize) {
     pmm::free(frame);
 }
 
-unsafe fn destroy_space(root: u64) {
+pub unsafe fn destroy_space(root: u64) {
     let entry = ptr::read_volatile((root as *const u64).add(USER_PML4_SLOT));
     if entry & paging::PRESENT != 0 {
         free_tree(entry & paging::ADDR_MASK, 2);
     }
     pmm::free(root);
+}
+
+const PROGRAM_SPIN: [u8; 24] = [
+    0xBF, 0x01, 0x00, 0x00, 0x00,
+    0x48, 0xBE, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00,
+    0xBA, 0x11, 0x00, 0x00, 0x00,
+    0x0F, 0x05,
+    0xEB, 0xFE,
+];
+
+pub fn spawn_user(name: &'static str, message: &[u8], spin: bool) -> Option<u32> {
+    if message.is_empty() || message.len() > 200 {
+        return None;
+    }
+    unsafe {
+        let root = pmm::alloc()?;
+        let shared = ptr::read_volatile(vmm::root() as *const u64);
+        ptr::write_volatile(root as *mut u64, shared);
+
+        let flags = paging::WRITABLE | paging::USER;
+        let code = pmm::alloc()?;
+        let data = pmm::alloc()?;
+        let stack = pmm::alloc()?;
+        if !paging::map_4k(root, CODE_VA, code, flags) {
+            return None;
+        }
+        if !paging::map_4k(root, DATA_VA, data, flags) {
+            return None;
+        }
+        if !paging::map_4k(root, STACK_VA, stack, flags) {
+            return None;
+        }
+
+        let template: &[u8] = if spin { &PROGRAM_SPIN } else { &PROGRAM };
+        ptr::copy_nonoverlapping(template.as_ptr(), code as *mut u8, template.len());
+        *((code + 16) as *mut u8) = message.len() as u8;
+        ptr::copy_nonoverlapping(message.as_ptr(), data as *mut u8, message.len());
+
+        sched::attach(name, root, CODE_VA, STACK_TOP)
+    }
 }
 
 pub fn spawn_demo() -> u64 {

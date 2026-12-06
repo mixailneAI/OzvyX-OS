@@ -1,6 +1,7 @@
-use crate::arch::x86_64::interrupts;
+use crate::arch::x86_64::{gdt, interrupts, syscall};
 use crate::drivers::{pic, pit};
 use crate::kprintln;
+use crate::mm::{paging, vmm};
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +35,11 @@ pub struct Task {
     pub name: &'static str,
     pub state: State,
     pub entry: fn(),
+    pub ring: u8,
+    pub cr3: u64,
+    pub exit: u64,
     ctx: u64,
+    kstack: u64,
     switches: u32,
     pub slices: u32,
 }
@@ -48,7 +53,11 @@ static mut TABLE: [Task; MAX_TASKS] = [Task {
     name: "",
     state: State::Empty,
     entry: || {},
+    ring: 0,
+    cr3: 0,
+    exit: 0,
     ctx: 0,
+    kstack: 0,
     switches: 0,
     slices: 0,
 }; MAX_TASKS];
@@ -82,6 +91,9 @@ global_asm!(
     "mov rdi, rsp",
     "call ozvyx_preempt",
     "mov rsp, rax",
+    "mov ax, 0x10",
+    "mov ds, ax",
+    "mov es, ax",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -116,18 +128,25 @@ fn stack_top(slot: usize) -> u64 {
     addr_of!(STACKS) as u64 + ((slot + 1) * STACK_SIZE) as u64
 }
 
-unsafe fn seed(slot: usize) -> u64 {
+unsafe fn seed(slot: usize, ring: u8, entry: u64, user_stack: u64) -> u64 {
     let top = stack_top(slot);
     let mut sp = top;
     let mut push = |value: u64| {
         sp -= 8;
         *(sp as *mut u64) = value;
     };
-    push(0x10);
-    push(top);
-    push(0x202);
-    push(0x08);
-    push(trampoline as *const () as u64);
+    if ring == 3 {
+        push(0x1B);
+        push(user_stack);
+        push(0x202);
+        push(0x23);
+    } else {
+        push(0x10);
+        push(top);
+        push(0x202);
+        push(0x08);
+    }
+    push(entry);
     let mut i = 0;
     while i < 15 {
         push(0);
@@ -136,15 +155,40 @@ unsafe fn seed(slot: usize) -> u64 {
     sp
 }
 
+fn free_slot() -> Option<usize> {
+    unsafe {
+        let table = addr_of!(TABLE);
+        let mut slot = 1usize;
+        while slot < MAX_TASKS {
+            let state = (*table)[slot].state;
+            if (state == State::Empty || state == State::Done) && (*table)[slot].cr3 == 0 {
+                return Some(slot);
+            }
+            slot += 1;
+        }
+    }
+    None
+}
+
 pub fn init() {
     unsafe {
         let table = addr_of_mut!(TABLE);
+        let mut slot = 0usize;
+        while slot < MAX_TASKS {
+            (*table)[slot].state = State::Empty;
+            (*table)[slot].cr3 = 0;
+            slot += 1;
+        }
         (*table)[0] = Task {
             pid: 0,
             name: "kernel",
             state: State::Running,
             entry: || {},
+            ring: 0,
+            cr3: 0,
+            exit: 0,
             ctx: 0,
+            kstack: gdt::kernel_stack_top(),
             switches: 0,
             slices: 0,
         };
@@ -157,28 +201,45 @@ pub fn init() {
 }
 
 pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
+    let slot = free_slot()?;
     unsafe {
-        let table = addr_of_mut!(TABLE);
-        let mut slot = 1usize;
-        while slot < MAX_TASKS {
-            let state = (*table)[slot].state;
-            if state == State::Empty || state == State::Done {
-                let ctx = seed(slot);
-                (*table)[slot] = Task {
-                    pid: slot as u32,
-                    name,
-                    state: State::Ready,
-                    entry,
-                    ctx,
-                    switches: 0,
-                    slices: 0,
-                };
-                return Some(slot as u32);
-            }
-            slot += 1;
-        }
+        let ctx = seed(slot, 0, trampoline as *const () as u64, 0);
+        (*addr_of_mut!(TABLE))[slot] = Task {
+            pid: slot as u32,
+            name,
+            state: State::Ready,
+            entry,
+            ring: 0,
+            cr3: 0,
+            exit: 0,
+            ctx,
+            kstack: stack_top(slot),
+            switches: 0,
+            slices: 0,
+        };
     }
-    None
+    Some(slot as u32)
+}
+
+pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64) -> Option<u32> {
+    let slot = free_slot()?;
+    unsafe {
+        let ctx = seed(slot, 3, entry, user_stack);
+        (*addr_of_mut!(TABLE))[slot] = Task {
+            pid: slot as u32,
+            name,
+            state: State::Ready,
+            entry: || {},
+            ring: 3,
+            cr3,
+            exit: 0,
+            ctx,
+            kstack: stack_top(slot),
+            switches: 0,
+            slices: 0,
+        };
+    }
+    Some(slot as u32)
 }
 
 pub fn arm() {
@@ -187,6 +248,18 @@ pub fn arm() {
 
 pub fn current() -> usize {
     unsafe { CURRENT }
+}
+
+pub fn in_user_task() -> bool {
+    unsafe { (*addr_of!(TABLE))[CURRENT].ring == 3 }
+}
+
+pub fn finish_current(code: u64) {
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        (*table)[CURRENT].exit = code;
+        (*table)[CURRENT].state = State::Done;
+    }
 }
 
 unsafe fn pick_next(current: usize) -> usize {
@@ -235,6 +308,17 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
         (*table)[next].switches += 1;
         (*table)[next].slices += 1;
         CURRENT = next;
+
+        let kstack = (*table)[next].kstack;
+        gdt::set_rsp0(kstack);
+        syscall::set_kernel_rsp(kstack);
+
+        let cr3 = (*table)[next].cr3;
+        let target = if cr3 != 0 { cr3 } else { vmm::root() };
+        if paging::current_root() != target {
+            paging::activate(target);
+        }
+
         (*table)[next].ctx
     }
 }
@@ -242,6 +326,39 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
 pub fn yield_now() {
     REQUEST.store(true, Ordering::Relaxed);
     unsafe { asm!("hlt") };
+}
+
+pub fn kill(pid: u32) -> bool {
+    let slot = pid as usize;
+    if slot == 0 || slot >= MAX_TASKS {
+        return false;
+    }
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        let state = (*table)[slot].state;
+        if state == State::Empty || state == State::Done || slot == CURRENT {
+            return false;
+        }
+        (*table)[slot].state = State::Done;
+    }
+    true
+}
+
+pub fn reap() -> usize {
+    let mut freed = 0usize;
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        let mut slot = 1usize;
+        while slot < MAX_TASKS {
+            if (*table)[slot].state == State::Done && (*table)[slot].cr3 != 0 {
+                crate::proc::destroy_space((*table)[slot].cr3);
+                (*table)[slot].cr3 = 0;
+                freed += 1;
+            }
+            slot += 1;
+        }
+    }
+    freed
 }
 
 pub fn pending() -> bool {
@@ -259,46 +376,16 @@ pub fn pending() -> bool {
     false
 }
 
-pub fn run() {
-    arm();
-    while pending() {
-        unsafe { asm!("hlt") };
-    }
-}
-
-pub fn kill(pid: u32) -> bool {
-    let slot = pid as usize;
-    if slot == 0 || slot >= MAX_TASKS {
-        return false;
-    }
-    unsafe {
-        let table = addr_of_mut!(TABLE);
-        let state = (*table)[slot].state;
-        if state == State::Empty || state == State::Done {
-            return false;
-        }
-        if slot == CURRENT {
-            return false;
-        }
-        (*table)[slot].state = State::Done;
-    }
-    true
-}
-
 pub fn report() {
     unsafe {
         let table = addr_of!(TABLE);
         let mut slot = 0usize;
         while slot < MAX_TASKS {
-            let task = &(*table)[slot];
-            if task.state != State::Empty {
+            let t = &(*table)[slot];
+            if t.state != State::Empty {
                 kprintln!(
-                    "{:<3} {:<8} {:<6} sw {:<4} sl {}",
-                    task.pid,
-                    task.name,
-                    task.state.label(),
-                    task.switches,
-                    task.slices
+                    "{:<3} {:<8} r{} {:<5} sw{:<4} sl{:<4} {:#x}",
+                    t.pid, t.name, t.ring, t.state.label(), t.switches, t.slices, t.cr3
                 );
             }
             slot += 1;
