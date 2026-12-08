@@ -109,7 +109,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.18 - kernel online");
+    kprintln!("OzvyX OS 0.0.19 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -342,7 +342,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
     proc::sched::reap();
     kprintln!("crash: kernel survived, frames {}", mm::pmm::free_frames());
-    kprintln!("stage 15 complete - aslr, guard pages, fault isolation");
+    kprintln!("stage 16 complete - memory lifecycle, cpu accounting");
     shell::prompt();
 
     let mut last = 0u64;

@@ -1,7 +1,8 @@
 use crate::arch::x86_64::{gdt, interrupts, syscall};
-use crate::drivers::{pic, pit};
+use crate::drivers::{pic, pit, tsc};
 use crate::kprintln;
 use crate::mm::{paging, pmm, vmm};
+use crate::proc::layout;
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +10,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub const MAX_TASKS: usize = 12;
 const STACK_SIZE: usize = 16384;
 const AGE_CAP: u64 = 1000;
+const MMAP_PAGES: usize = (layout::MMAP_SPAN / 4096) as usize;
+const MMAP_BYTES: usize = MMAP_PAGES / 8;
 const MMAP_MAX: u64 = 0x10_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,13 +96,14 @@ pub struct Task {
     pub max_latency: u64,
     pub sum_latency: u64,
     pub dispatches: u32,
+    pub cpu_us: u64,
+    last_run: u64,
     wake_us: u64,
-    mmap_next: u64,
-    mmap_limit: u64,
-    guard: u64,
     ready_at: u64,
     ctx: u64,
     kstack: u64,
+    guard: u64,
+    mmap_base: u64,
     switches: u32,
     pub slices: u32,
 }
@@ -108,6 +112,7 @@ pub struct Task {
 struct Stacks([u8; STACK_SIZE * MAX_TASKS]);
 
 static mut STACKS: Stacks = Stacks([0; STACK_SIZE * MAX_TASKS]);
+static mut MMAP_BITS: [[u8; MMAP_BYTES]; MAX_TASKS] = [[0; MMAP_BYTES]; MAX_TASKS];
 static mut TABLE: [Task; MAX_TASKS] = [Task {
     pid: 0,
     name: "",
@@ -120,13 +125,14 @@ static mut TABLE: [Task; MAX_TASKS] = [Task {
     max_latency: 0,
     sum_latency: 0,
     dispatches: 0,
+    cpu_us: 0,
+    last_run: 0,
     wake_us: 0,
-    mmap_next: crate::proc::layout::MMAP_REGION,
-    mmap_limit: 0,
-    guard: 0,
     ready_at: 0,
     ctx: 0,
     kstack: 0,
+    guard: 0,
+    mmap_base: 0,
     switches: 0,
     slices: 0,
 }; MAX_TASKS];
@@ -197,6 +203,183 @@ fn stack_top(slot: usize) -> u64 {
     addr_of!(STACKS) as u64 + ((slot + 1) * STACK_SIZE) as u64
 }
 
+unsafe fn clear_mmap(slot: usize) {
+    let bits = addr_of_mut!(MMAP_BITS);
+    let mut i = 0usize;
+    while i < MMAP_BYTES {
+        (*bits)[slot][i] = 0;
+        i += 1;
+    }
+}
+
+unsafe fn bit_set(slot: usize, page: usize, value: bool) {
+    let bits = addr_of_mut!(MMAP_BITS);
+    let byte = page / 8;
+    let mask = 1u8 << (page % 8);
+    if value {
+        (*bits)[slot][byte] |= mask;
+    } else {
+        (*bits)[slot][byte] &= !mask;
+    }
+}
+
+unsafe fn bit_get(slot: usize, page: usize) -> bool {
+    let bits = addr_of!(MMAP_BITS);
+    (*bits)[slot][page / 8] & (1u8 << (page % 8)) != 0
+}
+
+unsafe fn find_run(slot: usize, pages: usize) -> Option<usize> {
+    let mut start = 0usize;
+    while start + pages <= MMAP_PAGES {
+        let mut ok = true;
+        let mut i = 0usize;
+        while i < pages {
+            if bit_get(slot, start + i) {
+                ok = false;
+                break;
+            }
+            i += 1;
+        }
+        if ok {
+            return Some(start);
+        }
+        start += 1;
+    }
+    None
+}
+
+pub fn mmap_current(len: u64) -> Option<u64> {
+    if len == 0 || len > MMAP_MAX {
+        return None;
+    }
+    let pages = ((len + 4095) / 4096) as usize;
+    unsafe {
+        let slot = CURRENT;
+        let task = &(*addr_of!(TABLE))[slot];
+        let root = task.cr3;
+        let base = task.mmap_base;
+        if root == 0 || base == 0 {
+            return None;
+        }
+        let start = find_run(slot, pages)?;
+        let mut done = 0usize;
+        while done < pages {
+            let page = start + done;
+            let frame = match pmm::alloc() {
+                Some(f) => f,
+                None => break,
+            };
+            let va = base + (page as u64) * 4096;
+            if !paging::map_4k(root, va, frame, paging::WRITABLE | paging::USER | paging::NOEXEC) {
+                pmm::free(frame);
+                break;
+            }
+            bit_set(slot, page, true);
+            done += 1;
+        }
+        if done != pages {
+            let mut i = 0usize;
+            while i < done {
+                let page = start + i;
+                let va = base + (page as u64) * 4096;
+                if let Some(pa) = paging::translate(root, va) {
+                    paging::unmap(root, va);
+                    pmm::free(pa & paging::ADDR_MASK);
+                }
+                bit_set(slot, page, false);
+                i += 1;
+            }
+            return None;
+        }
+        Some(base + (start as u64) * 4096)
+    }
+}
+
+pub fn munmap_current(addr: u64, len: u64) -> Option<u64> {
+    if addr % 4096 != 0 || len == 0 || len > layout::MMAP_SPAN {
+        return None;
+    }
+    let pages = ((len + 4095) / 4096) as usize;
+    unsafe {
+        let slot = CURRENT;
+        let task = &(*addr_of!(TABLE))[slot];
+        let root = task.cr3;
+        let base = task.mmap_base;
+        if root == 0 || base == 0 || addr < base {
+            return None;
+        }
+        let offset = addr - base;
+        if offset % 4096 != 0 {
+            return None;
+        }
+        let start = (offset / 4096) as usize;
+        if start + pages > MMAP_PAGES {
+            return None;
+        }
+        let mut freed = 0u64;
+        let mut i = 0usize;
+        while i < pages {
+            let page = start + i;
+            i += 1;
+            if !bit_get(slot, page) {
+                continue;
+            }
+            let va = base + (page as u64) * 4096;
+            if let Some(pa) = paging::translate(root, va) {
+                paging::unmap(root, va);
+                pmm::free(pa & paging::ADDR_MASK);
+                freed += 1;
+            }
+            bit_set(slot, page, false);
+        }
+        Some(freed)
+    }
+}
+
+pub fn mprotect_current(addr: u64, len: u64, flags: u64) -> bool {
+    let write = flags & 2 != 0;
+    let exec = flags & 4 != 0;
+    if write && exec {
+        return false;
+    }
+    if addr % 4096 != 0 || len == 0 || len > layout::CODE_SPAN + layout::MMAP_SPAN {
+        return false;
+    }
+    let pages = ((len + 4095) / 4096) as usize;
+    unsafe {
+        let task = &(*addr_of!(TABLE))[CURRENT];
+        let root = task.cr3;
+        if root == 0 {
+            return false;
+        }
+        let stack_lo = task.guard;
+        let stack_hi = task.guard + (layout::STACK_PAGES + 1) * 4096;
+        let mut prot = paging::USER;
+        if write {
+            prot |= paging::WRITABLE;
+        }
+        if !exec {
+            prot |= paging::NOEXEC;
+        }
+        let mut i = 0usize;
+        while i < pages {
+            let va = addr + (i as u64) * 4096;
+            i += 1;
+            if exec && va >= stack_lo && va < stack_hi {
+                return false;
+            }
+            let pa = match paging::translate_user(root, va) {
+                Some(p) => p & paging::ADDR_MASK,
+                None => return false,
+            };
+            if !paging::map_4k(root, va, pa, prot) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 unsafe fn seed(slot: usize, ring: u8, entry: u64, user_stack: u64) -> u64 {
     let top = stack_top(slot);
     let mut sp = top;
@@ -246,6 +429,7 @@ pub fn init() {
         while slot < MAX_TASKS {
             (*table)[slot].state = State::Empty;
             (*table)[slot].cr3 = 0;
+            clear_mmap(slot);
             slot += 1;
         }
         (*table)[0] = Task {
@@ -260,13 +444,14 @@ pub fn init() {
             max_latency: 0,
             sum_latency: 0,
             dispatches: 0,
+            cpu_us: 0,
+            last_run: tsc::micros(),
             wake_us: 0,
-            mmap_next: crate::proc::layout::MMAP_REGION,
-            mmap_limit: 0,
-            guard: 0,
             ready_at: 0,
             ctx: 0,
             kstack: gdt::kernel_stack_top(),
+            guard: 0,
+            mmap_base: 0,
             switches: 0,
             slices: 0,
         };
@@ -281,6 +466,7 @@ pub fn init() {
 pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
     let slot = free_slot()?;
     unsafe {
+        clear_mmap(slot);
         let ctx = seed(slot, 0, trampoline as *const () as u64, 0);
         (*addr_of_mut!(TABLE))[slot] = Task {
             pid: slot as u32,
@@ -294,13 +480,14 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
             max_latency: 0,
             sum_latency: 0,
             dispatches: 0,
+            cpu_us: 0,
+            last_run: 0,
             wake_us: 0,
-            mmap_next: crate::proc::layout::MMAP_REGION,
-            mmap_limit: 0,
-            guard: 0,
             ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
+            guard: 0,
+            mmap_base: 0,
             switches: 0,
             slices: 0,
         };
@@ -311,6 +498,7 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
 pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64, guard: u64, mmap: u64) -> Option<u32> {
     let slot = free_slot()?;
     unsafe {
+        clear_mmap(slot);
         let ctx = seed(slot, 3, entry, user_stack);
         (*addr_of_mut!(TABLE))[slot] = Task {
             pid: slot as u32,
@@ -324,25 +512,19 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64, guard: 
             max_latency: 0,
             sum_latency: 0,
             dispatches: 0,
+            cpu_us: 0,
+            last_run: 0,
             wake_us: 0,
-            mmap_next: crate::proc::layout::MMAP_REGION,
-            mmap_limit: 0,
-            guard: 0,
             ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
+            guard,
+            mmap_base: mmap,
             switches: 0,
             slices: 0,
         };
-        (*addr_of_mut!(TABLE))[slot].mmap_next = mmap;
-        (*addr_of_mut!(TABLE))[slot].mmap_limit = mmap + crate::proc::layout::MMAP_SPAN;
-        (*addr_of_mut!(TABLE))[slot].guard = guard;
     }
     Some(slot as u32)
-}
-
-pub fn current_guard() -> u64 {
-    unsafe { (*addr_of!(TABLE))[CURRENT].guard }
 }
 
 pub fn set_class(pid: u32, value: u64, restricted: bool) -> bool {
@@ -360,10 +542,8 @@ pub fn set_class(pid: u32, value: u64, restricted: bool) -> bool {
         if state == State::Empty || state == State::Done {
             return false;
         }
-        if restricted {
-            if slot != CURRENT || class > (*table)[slot].class {
-                return false;
-            }
+        if restricted && (slot != CURRENT || class > (*table)[slot].class) {
+            return false;
         }
         (*table)[slot].class = class;
     }
@@ -391,6 +571,10 @@ pub fn arm() {
 
 pub fn current() -> usize {
     unsafe { CURRENT }
+}
+
+pub fn current_guard() -> u64 {
+    unsafe { (*addr_of!(TABLE))[CURRENT].guard }
 }
 
 pub fn in_user_task() -> bool {
@@ -456,13 +640,13 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
 
     unsafe {
         let now = pit::ticks();
-        let now_us = crate::drivers::tsc::micros();
-        let table_w = addr_of_mut!(TABLE);
+        let now_us = tsc::micros();
+        let table = addr_of_mut!(TABLE);
         let mut wslot = 1usize;
         while wslot < MAX_TASKS {
-            if (*table_w)[wslot].state == State::Sleeping && now_us >= (*table_w)[wslot].wake_us {
-                (*table_w)[wslot].state = State::Ready;
-                (*table_w)[wslot].ready_at = now;
+            if (*table)[wslot].state == State::Sleeping && now_us >= (*table)[wslot].wake_us {
+                (*table)[wslot].state = State::Ready;
+                (*table)[wslot].ready_at = now;
             }
             wslot += 1;
         }
@@ -475,12 +659,12 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
         }
 
         let next = pick_next(cur);
-        let table = addr_of_mut!(TABLE);
         DEADLINE = now + (*table)[next].class.quantum();
         if next == cur {
             return frame;
         }
 
+        (*table)[cur].cpu_us += now_us.saturating_sub((*table)[cur].last_run);
         if (*table)[cur].state == State::Running {
             (*table)[cur].state = State::Ready;
             (*table)[cur].ready_at = now;
@@ -497,6 +681,7 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
         (*table)[next].switches += 1;
         (*table)[next].slices += 1;
         (*table)[next].ready_at = now;
+        (*table)[next].last_run = now_us;
         CURRENT = next;
 
         let kstack = (*table)[next].kstack;
@@ -513,43 +698,13 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
     }
 }
 
-pub fn mmap_current(len: u64) -> Option<u64> {
-    if len == 0 || len > MMAP_MAX {
-        return None;
-    }
-    let pages = (len + 4095) / 4096;
-    unsafe {
-        let table = addr_of_mut!(TABLE);
-        let root = (*table)[CURRENT].cr3;
-        if root == 0 {
-            return None;
-        }
-        let base = (*table)[CURRENT].mmap_next;
-        let end = base + pages * 4096;
-        if end > (*table)[CURRENT].mmap_limit {
-            return None;
-        }
-        let mut page = base;
-        while page < end {
-            let frame = pmm::alloc()?;
-            if !paging::map_4k(root, page, frame, paging::WRITABLE | paging::USER | paging::NOEXEC) {
-                pmm::free(frame);
-                return None;
-            }
-            page += 4096;
-        }
-        (*table)[CURRENT].mmap_next = end;
-        Some(base)
-    }
-}
-
 pub fn sleep_us(duration_us: u64) {
     unsafe {
         if CURRENT == 0 {
             return;
         }
         let table = addr_of_mut!(TABLE);
-        (*table)[CURRENT].wake_us = crate::drivers::tsc::micros() + duration_us;
+        (*table)[CURRENT].wake_us = tsc::micros() + duration_us;
         (*table)[CURRENT].state = State::Sleeping;
     }
     REQUEST.store(true, Ordering::Relaxed);
@@ -587,6 +742,8 @@ pub fn reap() -> usize {
             if (*table)[slot].state == State::Done && (*table)[slot].cr3 != 0 {
                 crate::proc::destroy_space((*table)[slot].cr3);
                 (*table)[slot].cr3 = 0;
+                (*table)[slot].mmap_base = 0;
+                clear_mmap(slot);
                 freed += 1;
             }
             slot += 1;
@@ -624,6 +781,25 @@ pub fn latency_report() {
                     "{:<3} {:<8} {:<5} max {:<4} avg {}",
                     t.pid, t.name, t.class.label(), t.max_latency,
                     t.sum_latency / t.dispatches as u64
+                );
+            }
+            slot += 1;
+        }
+    }
+}
+
+pub fn cpu_report() {
+    let total = tsc::micros().max(1);
+    unsafe {
+        let table = addr_of!(TABLE);
+        let mut slot = 0usize;
+        while slot < MAX_TASKS {
+            let t = &(*table)[slot];
+            if t.state != State::Empty {
+                kprintln!(
+                    "{:<3} {:<8} {:<5} cpu {:<9} {}%",
+                    t.pid, t.name, t.class.label(), t.cpu_us,
+                    t.cpu_us * 100 / total
                 );
             }
             slot += 1;

@@ -75,6 +75,7 @@ pub fn execute(line: &str) {
             kprintln!("run              spawn ring3 process");
             kprintln!("ps               task table");
             kprintln!("lat              dispatch latency");
+            kprintln!("cpu              per-task cpu time");
             kprintln!("perf             frametime stats");
             kprintln!("elf              load real ELF binary");
             kprintln!("crash            spawn crashing process");
@@ -91,6 +92,7 @@ pub fn execute(line: &str) {
         }
         "ps" => crate::proc::sched::report(),
         "lat" => crate::proc::sched::latency_report(),
+        "cpu" => crate::proc::sched::cpu_report(),
         "perf" => crate::perf::report(),
         "crash" => match crate::proc::spawn_elf("crasher", crate::proc::CRASH) {
             Some(pid) => kprintln!("crash: pid {}", pid),

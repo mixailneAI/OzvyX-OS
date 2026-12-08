@@ -23,6 +23,8 @@ pub const SYS_EXIT: u64 = 4;
 pub const SYS_SETPRIO: u64 = 5;
 pub const SYS_CLOCK: u64 = 6;
 pub const SYS_MMAP: u64 = 7;
+pub const SYS_MUNMAP: u64 = 8;
+pub const SYS_MPROTECT: u64 = 9;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -189,6 +191,17 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
             Some(addr) => addr,
             None => DENIED,
         },
+        SYS_MUNMAP => match crate::proc::sched::munmap_current(arg0, arg1) {
+            Some(pages) => pages,
+            None => DENIED,
+        },
+        SYS_MPROTECT => {
+            if crate::proc::sched::mprotect_current(arg0, arg1, _arg2) {
+                0
+            } else {
+                DENIED
+            }
+        }
         SYS_EXIT => {
             EXIT_CODE.store(arg0, Ordering::Relaxed);
             if crate::proc::sched::in_user_task() {

@@ -13,16 +13,40 @@ _start:
     syscall
     cmp rax, -1
     je .fail
+    mov r12, rax
 
-    mov rsi, rax
-    mov qword [rsi], 0x12345678
-    mov rdx, [rsi]
+    mov qword [r12], 0x12345678
+    mov rdx, [r12]
+    cmp rdx, 0x12345678
+    jne .fail
+
+    mov edi, 9
+    mov rsi, r12
+    mov edx, 4096
+    xor r10d, r10d
+    syscall
+    cmp rax, -1
+    je .fail
+
+    mov rdx, [r12]
     cmp rdx, 0x12345678
     jne .fail
 
     mov edi, 1
     lea rsi, [rel okmsg]
     mov edx, ok_len
+    syscall
+
+    mov edi, 8
+    mov rsi, r12
+    mov edx, 4096
+    syscall
+    cmp rax, -1
+    je .fail
+
+    mov edi, 1
+    lea rsi, [rel freemsg]
+    mov edx, free_len
     syscall
     jmp .done
 
@@ -42,7 +66,9 @@ _start:
 section .rodata
 msg: db "elf: real binary running in ring3", 10
 msg_len equ $ - msg
-okmsg: db "elf: mmap read/write ok", 10
+okmsg: db "elf: mmap + mprotect ro ok", 10
 ok_len equ $ - okmsg
-failmsg: db "elf: mmap FAILED", 10
+freemsg: db "elf: munmap returned pages", 10
+free_len equ $ - freemsg
+failmsg: db "elf: memory cycle FAILED", 10
 fail_len equ $ - failmsg
