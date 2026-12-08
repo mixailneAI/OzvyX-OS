@@ -12,6 +12,7 @@ mod graphics;
 mod log;
 mod mm;
 mod perf;
+mod power;
 mod proc;
 mod sec;
 mod shell;
@@ -109,7 +110,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.19 - kernel online");
+    kprintln!("OzvyX OS 0.0.20 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -343,6 +344,32 @@ pub extern "C" fn kernel_main() -> ! {
     proc::sched::reap();
     kprintln!("crash: kernel survived, frames {}", mm::pmm::free_frames());
     kprintln!("stage 16 complete - memory lifecycle, cpu accounting");
+
+    let s1 = proc::sched::spawn("spinA", task_bg);
+    let s2 = proc::sched::spawn("spinB", task_bg);
+    for p in [s1, s2].into_iter().flatten() {
+        proc::sched::set_class(p, 0, false);
+    }
+    power::reset();
+    let m8 = drivers::pit::ticks();
+    while drivers::pit::ticks() - m8 < 500 {
+        unsafe { asm!("hlt") };
+    }
+    kprintln!("power: two idle-class spinners running");
+    power::report();
+    for p in [s1, s2].into_iter().flatten() {
+        proc::sched::kill(p);
+    }
+    proc::sched::reap();
+
+    power::reset();
+    let m9 = drivers::pit::ticks();
+    while drivers::pit::ticks() - m9 < 500 {
+        unsafe { asm!("hlt") };
+    }
+    kprintln!("power: spinners killed, system quiet");
+    power::report();
+    kprintln!("stage 17 complete - power accounting, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

@@ -651,6 +651,17 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
             wslot += 1;
         }
 
+        let mut runnable = false;
+        let mut probe = 1usize;
+        while probe < MAX_TASKS {
+            let state = (*addr_of!(TABLE))[probe].state;
+            if state == State::Ready || state == State::Running {
+                runnable = true;
+                break;
+            }
+            probe += 1;
+        }
+        crate::power::tick(!runnable);
         let cur = CURRENT;
         let requested = REQUEST.swap(false, Ordering::Relaxed);
         let urgent = realtime_pending(cur);
@@ -703,6 +714,7 @@ pub fn sleep_us(duration_us: u64) {
         if CURRENT == 0 {
             return;
         }
+        crate::power::wakeup();
         let table = addr_of_mut!(TABLE);
         (*table)[CURRENT].wake_us = tsc::micros() + duration_us;
         (*table)[CURRENT].state = State::Sleeping;

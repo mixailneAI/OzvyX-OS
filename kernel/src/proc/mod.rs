@@ -142,7 +142,7 @@ pub fn spawn_demo() -> u64 {
         paging::activate(kernel_root);
         let code = syscall::exit_code();
         destroy_space(root);
-        kprintln!("proc: frames reclaimed {}", pmm::free_frames() == before);
+        kprintln!("proc: frames before {} after {}", before, pmm::free_frames());
         code
     }
 }

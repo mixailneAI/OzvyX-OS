@@ -76,6 +76,7 @@ pub fn execute(line: &str) {
             kprintln!("ps               task table");
             kprintln!("lat              dispatch latency");
             kprintln!("cpu              per-task cpu time");
+            kprintln!("power            idle ratio, wakeup rate");
             kprintln!("perf             frametime stats");
             kprintln!("elf              load real ELF binary");
             kprintln!("crash            spawn crashing process");
@@ -93,6 +94,14 @@ pub fn execute(line: &str) {
         "ps" => crate::proc::sched::report(),
         "lat" => crate::proc::sched::latency_report(),
         "cpu" => crate::proc::sched::cpu_report(),
+        "power" => {
+            if arg == "reset" {
+                crate::power::reset();
+                kprintln!("power: counters reset");
+            } else {
+                crate::power::report();
+            }
+        },
         "perf" => crate::perf::report(),
         "crash" => match crate::proc::spawn_elf("crasher", crate::proc::CRASH) {
             Some(pid) => kprintln!("crash: pid {}", pid),
