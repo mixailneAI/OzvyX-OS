@@ -100,6 +100,18 @@ fn task_perf() {
     }
 }
 
+fn task_receiver() {
+    let slot = proc::sched::current();
+    ipc::open(slot);
+    kprintln!("ipc: receiver blocked on slot {}", slot);
+    if let Some((from, msg)) = ipc::recv_blocking(slot) {
+        let len = msg.len as usize;
+        if let Ok(text) = core::str::from_utf8(&msg.data[..len]) {
+            kprintln!("ipc: receiver woke from {} [{}]", from, text);
+        }
+    }
+}
+
 fn task_bg() {
     loop {
         core::hint::spin_loop();
@@ -113,7 +125,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.22 - kernel online");
+    kprintln!("OzvyX OS 0.0.23 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -373,7 +385,25 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("power: spinners killed, system quiet");
     power::report();
-    kprintln!("stage 19 complete - ipc online, type 'help'");
+    let rx = proc::sched::spawn("ipcRx", task_receiver);
+    power::reset();
+    let m10 = drivers::pit::ticks();
+    while drivers::pit::ticks() - m10 < 300 {
+        unsafe { asm!("hlt") };
+    }
+    kprintln!("ipc: receiver parked, measuring idle");
+    power::report();
+    if let Some(pid) = rx {
+        ipc::deliver(0, pid as usize, b"ping from kernel");
+    }
+    let m11 = drivers::pit::ticks();
+    while drivers::pit::ticks() - m11 < 200 {
+        unsafe { asm!("hlt") };
+    }
+    kprintln!("ipc: after delivery");
+    power::report();
+    proc::sched::reap();
+    kprintln!("stage 20 complete - blocking ipc, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

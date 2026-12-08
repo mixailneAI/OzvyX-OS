@@ -80,7 +80,7 @@ pub fn begin(base: u64, pitch: usize) {
         let sub = "OPERATING SYSTEM";
         font::draw(&mut fb, (WIDTH - font::width(sub, 2)) / 2, 272, sub, SUB, 2);
         fb.rounded(BAR_X, BAR_Y, BAR_W, BAR_H, 3, TRACK);
-        let foot = "OZVYX OS 0.0.22";
+        let foot = "OZVYX OS 0.0.23";
         font::draw(&mut fb, (WIDTH - font::width(foot, 2)) / 2, FOOT_Y, foot, FOOT, 2);
     }
 }

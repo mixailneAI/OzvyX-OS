@@ -1,17 +1,17 @@
 use crate::arch::x86_64::interrupts;
-use crate::mm::paging;
 use crate::kprintln;
-use crate::proc::sched::MAX_TASKS;
+use crate::mm::paging;
+use crate::proc::sched::{self, MAX_TASKS};
 use core::ptr::{addr_of, addr_of_mut};
 
 pub const PAYLOAD: usize = 64;
 const SLOTS: usize = 8;
 
 #[derive(Clone, Copy)]
-struct Msg {
-    from: u32,
-    len: u32,
-    data: [u8; PAYLOAD],
+pub struct Msg {
+    pub from: u32,
+    pub len: u32,
+    pub data: [u8; PAYLOAD],
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +80,7 @@ pub fn deliver(from: u32, to: usize, bytes: &[u8]) -> bool {
                 i += 1;
             }
             port.head = next;
+            sched::wake_port(to);
             true
         }
     };
@@ -163,17 +164,30 @@ pub fn sys_send(from: u32, to: u32, ptr: u64, len: u64) -> bool {
 }
 
 pub fn sys_recv(slot: usize, ptr: u64, cap: u64) -> Option<(u32, u64)> {
-    let (from, msg) = take(slot)?;
-    let len = msg.len as u64;
-    if cap < len {
-        deliver(from, slot, &msg.data[..len as usize]);
-        return None;
+    loop {
+        if let Some((from, msg)) = take(slot) {
+            let len = msg.len as u64;
+            if cap < len || !write_user(ptr, &msg.data[..len as usize]) {
+                deliver(from, slot, &msg.data[..len as usize]);
+                return None;
+            }
+            return Some((from, len));
+        }
+        if !sched::block_on_port() {
+            return None;
+        }
     }
-    if !write_user(ptr, &msg.data[..len as usize]) {
-        deliver(from, slot, &msg.data[..len as usize]);
-        return None;
+}
+
+pub fn recv_blocking(slot: usize) -> Option<(u32, Msg)> {
+    loop {
+        if let Some(value) = take(slot) {
+            return Some(value);
+        }
+        if !sched::block_on_port() {
+            return None;
+        }
     }
-    Some((from, len))
 }
 
 pub fn drain(slot: usize) -> usize {

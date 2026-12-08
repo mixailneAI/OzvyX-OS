@@ -68,6 +68,7 @@ pub enum State {
     Ready,
     Running,
     Sleeping,
+    Waiting,
     Done,
 }
 
@@ -78,6 +79,7 @@ impl State {
             State::Ready => "ready",
             State::Running => "run",
             State::Sleeping => "sleep",
+            State::Waiting => "wait",
             State::Done => "done",
         }
     }
@@ -716,6 +718,32 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
         }
 
         (*table)[next].ctx
+    }
+}
+
+pub fn block_on_port() -> bool {
+    unsafe {
+        if CURRENT == 0 {
+            return false;
+        }
+        (*addr_of_mut!(TABLE))[CURRENT].state = State::Waiting;
+    }
+    REQUEST.store(true, Ordering::Relaxed);
+    unsafe { asm!("sti", "hlt") };
+    true
+}
+
+pub fn wake_port(slot: usize) {
+    if slot >= MAX_TASKS {
+        return;
+    }
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        if (*table)[slot].state == State::Waiting {
+            (*table)[slot].state = State::Ready;
+            (*table)[slot].ready_at = pit::ticks();
+            crate::power::wakeup();
+        }
     }
 }
 
