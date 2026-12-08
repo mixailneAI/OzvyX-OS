@@ -13,6 +13,7 @@ mod log;
 mod mm;
 mod perf;
 mod proc;
+mod sec;
 mod shell;
 
 use alloc::boxed::Box;
@@ -108,7 +109,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.16 - kernel online");
+    kprintln!("OzvyX OS 0.0.18 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -127,6 +128,7 @@ pub extern "C" fn kernel_main() -> ! {
         kprintln!("heap: FAILED");
     }
 
+    sec::rand::seed(drivers::tsc::read());
     arch::x86_64::gdt::init();
     arch::x86_64::interrupts::set_ist(8, 1);
     if arch::x86_64::gdt::loaded() {
@@ -323,7 +325,24 @@ pub extern "C" fn kernel_main() -> ! {
     }
     let freed2 = proc::sched::reap();
     kprintln!("elf: reaped {} spaces", freed2);
-    kprintln!("stage 13 complete - elf loader, type 'help'");
+    let c1 = proc::spawn_elf("aslrA", proc::DEMO);
+    let c2 = proc::spawn_elf("aslrB", proc::DEMO);
+    kprintln!("aslr: two loads {:?} {:?}", c1, c2);
+    let m6 = drivers::pit::ticks();
+    while drivers::pit::ticks() - m6 < 200 {
+        unsafe { asm!("hlt") };
+    }
+    proc::sched::reap();
+
+    let bad = proc::spawn_elf("crasher", proc::CRASH);
+    kprintln!("crash: spawned {:?}", bad);
+    let m7 = drivers::pit::ticks();
+    while drivers::pit::ticks() - m7 < 300 {
+        unsafe { asm!("hlt") };
+    }
+    proc::sched::reap();
+    kprintln!("crash: kernel survived, frames {}", mm::pmm::free_frames());
+    kprintln!("stage 15 complete - aslr, guard pages, fault isolation");
     shell::prompt();
 
     let mut last = 0u64;

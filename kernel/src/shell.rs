@@ -77,6 +77,7 @@ pub fn execute(line: &str) {
             kprintln!("lat              dispatch latency");
             kprintln!("perf             frametime stats");
             kprintln!("elf              load real ELF binary");
+            kprintln!("crash            spawn crashing process");
             kprintln!("clock            microsecond uptime");
             kprintln!("prio <pid> <0-3> set class");
             kprintln!("kill <pid>       terminate task");
@@ -91,6 +92,10 @@ pub fn execute(line: &str) {
         "ps" => crate::proc::sched::report(),
         "lat" => crate::proc::sched::latency_report(),
         "perf" => crate::perf::report(),
+        "crash" => match crate::proc::spawn_elf("crasher", crate::proc::CRASH) {
+            Some(pid) => kprintln!("crash: pid {}", pid),
+            None => kprintln!("crash: refused"),
+        },
         "elf" => match crate::proc::spawn_elf("elfrun", crate::proc::DEMO) {
             Some(pid) => kprintln!("elf: pid {}", pid),
             None => kprintln!("elf: load refused"),

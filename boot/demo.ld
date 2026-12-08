@@ -1,10 +1,11 @@
 ENTRY(_start)
 
 SECTIONS {
-    . = 0x100000000000;
-
     .text : { *(.text) }
+
+    . = ALIGN(0x1000);
+
     .rodata : { *(.rodata) }
 
-    /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame) }
+    /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame) *(.dynsym) *(.dynstr) *(.hash) *(.gnu.hash) }
 }

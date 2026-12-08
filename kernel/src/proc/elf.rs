@@ -1,18 +1,17 @@
+use super::layout::{self, Layout, CODE_REGION, CODE_SPAN, STACK_PAGES};
 use super::{destroy_space, new_user_root};
-use crate::arch::x86_64::syscall::USER_BASE;
 use crate::kprintln;
 use crate::mm::{paging, pmm};
 use core::ptr;
 
-pub const LOAD_LIMIT: u64 = USER_BASE + 0x10_0000;
-pub const STACK_VA: u64 = USER_BASE + 0x10_0000;
-pub const STACK_TOP: u64 = USER_BASE + 0x10_1000;
 const MAX_SEGMENTS: usize = 16;
 
 pub struct Image {
     pub root: u64,
     pub entry: u64,
     pub stack_top: u64,
+    pub guard: u64,
+    pub mmap: u64,
     pub segments: usize,
 }
 
@@ -33,42 +32,62 @@ fn rd64(b: &[u8], off: usize) -> Option<u64> {
     Some(u64::from_le_bytes(buf))
 }
 
-unsafe fn map_segments(bytes: &[u8], root: u64, phoff: usize, phnum: usize) -> Option<usize> {
+unsafe fn map_segments(
+    bytes: &[u8],
+    root: u64,
+    phoff: usize,
+    phnum: usize,
+    base: u64,
+) -> Option<usize> {
     let mut count = 0usize;
     let mut i = 0usize;
     while i < phnum {
-        let base = phoff + i * 56;
+        let hdr = phoff + i * 56;
         i += 1;
-        if rd32(bytes, base)? != 1 {
+        if rd32(bytes, hdr)? != 1 {
             continue;
         }
-        let offset = rd64(bytes, base + 8)?;
-        let vaddr = rd64(bytes, base + 16)?;
-        let filesz = rd64(bytes, base + 32)?;
-        let memsz = rd64(bytes, base + 40)?;
+        let pflags = rd32(bytes, hdr + 4)?;
+        let offset = rd64(bytes, hdr + 8)?;
+        let raw_va = rd64(bytes, hdr + 16)?;
+        let filesz = rd64(bytes, hdr + 32)?;
+        let memsz = rd64(bytes, hdr + 40)?;
 
         if filesz > memsz || memsz == 0 {
             return None;
         }
-        if vaddr < USER_BASE {
+        let vaddr = base.checked_add(raw_va)?;
+        if vaddr < CODE_REGION {
             return None;
         }
         let end = vaddr.checked_add(memsz)?;
-        if end > LOAD_LIMIT {
+        if end > CODE_REGION + CODE_SPAN {
             return None;
         }
-        let src_end = offset.checked_add(filesz)?;
-        if src_end > bytes.len() as u64 {
+        if offset.checked_add(filesz)? > bytes.len() as u64 {
             return None;
+        }
+
+        let mut prot = paging::USER;
+        if pflags & 2 != 0 {
+            prot |= paging::WRITABLE;
+        }
+        if pflags & 1 == 0 {
+            prot |= paging::NOEXEC;
         }
 
         let mut page = vaddr & !0xFFF;
         while page < end {
             let frame = match paging::translate(root, page) {
-                Some(existing) => existing,
+                Some(existing) => {
+                    let old = paging::leaf_flags(root, page).unwrap_or(0);
+                    let merged = (old & (paging::WRITABLE | paging::NOEXEC)) & prot;
+                    paging::map_4k(root, page, existing, paging::USER | merged);
+                    existing
+                }
                 None => {
                     let fresh = pmm::alloc()?;
-                    if !paging::map_4k(root, page, fresh, paging::WRITABLE | paging::USER) {
+                    if !paging::map_4k(root, page, fresh, prot) {
                         pmm::free(fresh);
                         return None;
                     }
@@ -82,11 +101,14 @@ unsafe fn map_segments(bytes: &[u8], root: u64, phoff: usize, phnum: usize) -> O
                 let len = (to - from) as usize;
                 let src = offset as usize + (from - vaddr) as usize;
                 let dst = (from - page) as usize;
-                ptr::copy_nonoverlapping(
-                    bytes.as_ptr().add(src),
-                    (frame as *mut u8).add(dst),
-                    len,
-                );
+                ptr::copy_nonoverlapping(bytes.as_ptr().add(src), (frame as *mut u8).add(dst), len);
+            }
+            let bss_from = if page > file_end { page } else { file_end };
+            let bss_to = if page + 4096 < end { page + 4096 } else { end };
+            if bss_to > bss_from {
+                let len = (bss_to - bss_from) as usize;
+                let dst = (bss_from - page) as usize;
+                ptr::write_bytes((frame as *mut u8).add(dst), 0, len);
             }
             page += 4096;
         }
@@ -96,24 +118,12 @@ unsafe fn map_segments(bytes: &[u8], root: u64, phoff: usize, phnum: usize) -> O
 }
 
 pub fn describe(bytes: &[u8]) {
-    kprintln!("elf: len {} phnum {}", bytes.len(), rd16(bytes, 56).unwrap_or(0));
-    kprintln!("elf: entry {:#x}", rd64(bytes, 24).unwrap_or(0));
-    let phoff = rd64(bytes, 32).unwrap_or(0) as usize;
-    let phnum = rd16(bytes, 56).unwrap_or(0) as usize;
-    let mut i = 0usize;
-    while i < phnum && i < MAX_SEGMENTS {
-        let base = phoff + i * 56;
-        kprintln!(
-            "elf: ph{} t{:#x} off{:#x} va{:#x} f{:#x} m{:#x}",
-            i,
-            rd32(bytes, base).unwrap_or(0),
-            rd64(bytes, base + 8).unwrap_or(0),
-            rd64(bytes, base + 16).unwrap_or(0),
-            rd64(bytes, base + 32).unwrap_or(0),
-            rd64(bytes, base + 40).unwrap_or(0)
-        );
-        i += 1;
-    }
+    kprintln!(
+        "elf: len {} type {} phnum {}",
+        bytes.len(),
+        rd16(bytes, 16).unwrap_or(0),
+        rd16(bytes, 56).unwrap_or(0)
+    );
 }
 
 pub fn load(bytes: &[u8]) -> Option<Image> {
@@ -123,57 +133,75 @@ pub fn load(bytes: &[u8]) -> Option<Image> {
     if bytes[4] != 2 || bytes[5] != 1 {
         return None;
     }
-    if rd16(bytes, 16)? != 2 || rd16(bytes, 18)? != 0x3E {
+    let etype = rd16(bytes, 16)?;
+    if (etype != 2 && etype != 3) || rd16(bytes, 18)? != 0x3E {
         return None;
     }
-    let entry = rd64(bytes, 24)?;
+    let raw_entry = rd64(bytes, 24)?;
     let phoff = rd64(bytes, 32)? as usize;
     let phentsize = rd16(bytes, 54)? as usize;
     let phnum = rd16(bytes, 56)? as usize;
-
     if phentsize != 56 || phnum == 0 || phnum > MAX_SEGMENTS {
         return None;
     }
     if phoff.checked_add(phnum.checked_mul(56)?)? > bytes.len() {
         return None;
     }
-    if entry < USER_BASE || entry >= LOAD_LIMIT {
+
+    let plan: Layout = layout::generate();
+    let base = if etype == 3 { plan.code } else { 0 };
+    let entry = base.checked_add(raw_entry)?;
+    if entry < CODE_REGION || entry >= CODE_REGION + CODE_SPAN {
         return None;
     }
 
     unsafe {
         let root = new_user_root()?;
-        let segments = match map_segments(bytes, root, phoff, phnum) {
+        let segments = match map_segments(bytes, root, phoff, phnum, base) {
             Some(value) if value > 0 => value,
             _ => {
                 destroy_space(root);
                 return None;
             }
         };
-        let stack = match pmm::alloc() {
-            Some(frame) => frame,
-            None => {
+        let mut page = plan.guard + 4096;
+        let stop = page + STACK_PAGES * 4096;
+        while page < stop {
+            let frame = match pmm::alloc() {
+                Some(f) => f,
+                None => {
+                    destroy_space(root);
+                    return None;
+                }
+            };
+            if !paging::map_4k(root, page, frame, paging::WRITABLE | paging::USER | paging::NOEXEC) {
+                pmm::free(frame);
                 destroy_space(root);
                 return None;
             }
-        };
-        if !paging::map_4k(root, STACK_VA, stack, paging::WRITABLE | paging::USER) {
-            pmm::free(stack);
+            page += 4096;
+        }
+        if paging::translate(root, plan.guard).is_some() {
             destroy_space(root);
             return None;
         }
         if let Some(pa) = paging::translate_user(root, entry) {
-            let b0 = *(pa as *const u8);
-            let b1 = *((pa + 1) as *const u8);
-            kprintln!("elf: code {:02x} {:02x}", b0, b1);
+            kprintln!("elf: code {:02x} {:02x}", *(pa as *const u8), *((pa + 1) as *const u8));
         }
-        let entry_ok = paging::translate_user(root, entry).is_some();
-        let stack_ok = paging::translate_user(root, STACK_TOP - 8).is_some();
-        if !entry_ok || !stack_ok {
-            kprintln!("elf: verify entry {} stack {}", entry_ok, stack_ok);
+        if paging::translate_user(root, entry).is_none()
+            || paging::translate_user(root, plan.stack_top - 8).is_none()
+        {
             destroy_space(root);
             return None;
         }
-        Some(Image { root, entry, stack_top: STACK_TOP, segments })
+        kprintln!("elf: base {:#x} stack {:#x} guard {:#x}", plan.code, plan.stack_top, plan.guard);
+        Some(Image {
+            root,
+            entry,
+            stack_top: plan.stack_top,
+            guard: plan.guard,
+            mmap: plan.mmap,
+            segments,
+        })
     }
 }

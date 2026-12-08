@@ -30,7 +30,9 @@ fn main() {
     let status = Command::new("ld.lld")
         .arg("-m")
         .arg("elf_x86_64")
-        .arg("--image-base=0x100000000000")
+        .arg("-pie")
+        .arg("--no-dynamic-linker")
+        .arg("--image-base=0")
         .arg("-T")
         .arg(&ld)
         .arg("-o")
@@ -39,6 +41,21 @@ fn main() {
         .status()
         .expect("ld.lld not available");
     assert!(status.success(), "demo link failed");
+
+    let casm = root.join("boot").join("crash.asm");
+    let cobj = build.join("crash.o");
+    let celf = build.join("crash.elf");
+    println!("cargo:rerun-if-changed={}", casm.display());
+    let status = Command::new("nasm")
+        .arg("-f").arg("elf64").arg(&casm).arg("-o").arg(&cobj)
+        .status().expect("nasm not available");
+    assert!(status.success(), "crash assembly failed");
+    let status = Command::new("ld.lld")
+        .arg("-m").arg("elf_x86_64").arg("-pie").arg("--no-dynamic-linker")
+        .arg("--image-base=0").arg("-T").arg(&ld)
+        .arg("-o").arg(&celf).arg(&cobj)
+        .status().expect("ld.lld not available");
+    assert!(status.success(), "crash link failed");
 
     println!("cargo:rustc-link-arg=-T{}/linker.ld", dir.display());
 }

@@ -1,7 +1,7 @@
 use crate::arch::x86_64::{gdt, interrupts, syscall};
 use crate::drivers::{pic, pit};
 use crate::kprintln;
-use crate::mm::{paging, vmm};
+use crate::mm::{paging, pmm, vmm};
 use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub const MAX_TASKS: usize = 12;
 const STACK_SIZE: usize = 16384;
 const AGE_CAP: u64 = 1000;
+const MMAP_MAX: u64 = 0x10_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Class {
@@ -93,6 +94,9 @@ pub struct Task {
     pub sum_latency: u64,
     pub dispatches: u32,
     wake_us: u64,
+    mmap_next: u64,
+    mmap_limit: u64,
+    guard: u64,
     ready_at: u64,
     ctx: u64,
     kstack: u64,
@@ -117,6 +121,9 @@ static mut TABLE: [Task; MAX_TASKS] = [Task {
     sum_latency: 0,
     dispatches: 0,
     wake_us: 0,
+    mmap_next: crate::proc::layout::MMAP_REGION,
+    mmap_limit: 0,
+    guard: 0,
     ready_at: 0,
     ctx: 0,
     kstack: 0,
@@ -254,6 +261,9 @@ pub fn init() {
             sum_latency: 0,
             dispatches: 0,
             wake_us: 0,
+            mmap_next: crate::proc::layout::MMAP_REGION,
+            mmap_limit: 0,
+            guard: 0,
             ready_at: 0,
             ctx: 0,
             kstack: gdt::kernel_stack_top(),
@@ -285,6 +295,9 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
             sum_latency: 0,
             dispatches: 0,
             wake_us: 0,
+            mmap_next: crate::proc::layout::MMAP_REGION,
+            mmap_limit: 0,
+            guard: 0,
             ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
@@ -295,7 +308,7 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
     Some(slot as u32)
 }
 
-pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64) -> Option<u32> {
+pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64, guard: u64, mmap: u64) -> Option<u32> {
     let slot = free_slot()?;
     unsafe {
         let ctx = seed(slot, 3, entry, user_stack);
@@ -312,14 +325,24 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64) -> Opti
             sum_latency: 0,
             dispatches: 0,
             wake_us: 0,
+            mmap_next: crate::proc::layout::MMAP_REGION,
+            mmap_limit: 0,
+            guard: 0,
             ready_at: pit::ticks(),
             ctx,
             kstack: stack_top(slot),
             switches: 0,
             slices: 0,
         };
+        (*addr_of_mut!(TABLE))[slot].mmap_next = mmap;
+        (*addr_of_mut!(TABLE))[slot].mmap_limit = mmap + crate::proc::layout::MMAP_SPAN;
+        (*addr_of_mut!(TABLE))[slot].guard = guard;
     }
     Some(slot as u32)
+}
+
+pub fn current_guard() -> u64 {
+    unsafe { (*addr_of!(TABLE))[CURRENT].guard }
 }
 
 pub fn set_class(pid: u32, value: u64, restricted: bool) -> bool {
@@ -487,6 +510,36 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
         }
 
         (*table)[next].ctx
+    }
+}
+
+pub fn mmap_current(len: u64) -> Option<u64> {
+    if len == 0 || len > MMAP_MAX {
+        return None;
+    }
+    let pages = (len + 4095) / 4096;
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        let root = (*table)[CURRENT].cr3;
+        if root == 0 {
+            return None;
+        }
+        let base = (*table)[CURRENT].mmap_next;
+        let end = base + pages * 4096;
+        if end > (*table)[CURRENT].mmap_limit {
+            return None;
+        }
+        let mut page = base;
+        while page < end {
+            let frame = pmm::alloc()?;
+            if !paging::map_4k(root, page, frame, paging::WRITABLE | paging::USER | paging::NOEXEC) {
+                pmm::free(frame);
+                return None;
+            }
+            page += 4096;
+        }
+        (*table)[CURRENT].mmap_next = end;
+        Some(base)
     }
 }
 

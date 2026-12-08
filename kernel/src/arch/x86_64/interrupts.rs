@@ -89,7 +89,7 @@ handler_plain!(coprocessor_segment, 9);
 handler_code!(invalid_tss, 10);
 handler_code!(segment_not_present, 11);
 handler_code!(stack_segment, 12);
-handler_code!(general_protection, 13);
+
 
 handler_plain!(x87_exception, 16);
 handler_code!(alignment_check, 17);
@@ -154,16 +154,34 @@ pub fn init() {
     }
 }
 
-extern "x86-interrupt" fn page_fault(frame: ExceptionFrame, code: u64) {
-    let cr2: u64;
-    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags)); }
-    kprintln!(
-        "exception 14 code {:#x} cr2 {:#x} rip {:#x} cs {:#x} - halted",
-        code, cr2, frame.rip, frame.cs
-    );
+fn fatal(vector: u8, code: u64, rip: u64, cr2: u64) -> ! {
+    if crate::proc::sched::in_user_task() {
+        let guard = crate::proc::sched::current_guard();
+        if guard != 0 && cr2 >= guard && cr2 < guard + 4096 {
+            kprintln!("proc: stack overflow rip {:#x} - killed", rip);
+        } else {
+            kprintln!("proc: vec {} code {:#x} cr2 {:#x} rip {:#x} - killed", vector, code, cr2, rip);
+        }
+        crate::proc::sched::finish_current(139);
+        unsafe { asm!("sti"); }
+        loop {
+            unsafe { asm!("hlt") };
+        }
+    }
+    kprintln!("exception {} code {:#x} cr2 {:#x} rip {:#x} - halted", vector, code, cr2, rip);
     loop {
         unsafe { asm!("hlt") };
     }
+}
+
+extern "x86-interrupt" fn page_fault(frame: ExceptionFrame, code: u64) {
+    let cr2: u64;
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags)); }
+    fatal(14, code, frame.rip, cr2)
+}
+
+extern "x86-interrupt" fn general_protection(frame: ExceptionFrame, code: u64) {
+    fatal(13, code, frame.rip, 0)
 }
 
 pub fn set_ist(vector: usize, index: u8) {

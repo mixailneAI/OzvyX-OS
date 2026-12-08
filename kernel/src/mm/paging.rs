@@ -6,6 +6,7 @@ pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 2;
 pub const USER: u64 = 1 << 2;
 pub const HUGE: u64 = 1 << 7;
+pub const NOEXEC: u64 = 1 << 63;
 pub const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const HUGE_MASK: u64 = 0x000F_FFFF_FFE0_0000;
 const IDENTITY_GIB: u64 = 4;
@@ -136,6 +137,27 @@ pub unsafe fn translate_user(root: u64, virt: u64) -> Option<u64> {
         return None;
     }
     Some((value & ADDR_MASK) + (virt & 0xFFF))
+}
+
+pub unsafe fn leaf_flags(root: u64, virt: u64) -> Option<u64> {
+    let mut current = root;
+    let mut level = 3;
+    while level > 0 {
+        let slot = (current as *mut u64).add(index(virt, level));
+        let value = ptr::read_volatile(slot);
+        if value & PRESENT == 0 || value & HUGE != 0 {
+            return None;
+        }
+        current = value & ADDR_MASK;
+        level -= 1;
+    }
+    let slot = (current as *mut u64).add(index(virt, 0));
+    let value = ptr::read_volatile(slot);
+    if value & PRESENT == 0 {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 pub unsafe fn unmap(root: u64, virt: u64) -> bool {
