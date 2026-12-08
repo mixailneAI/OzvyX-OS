@@ -643,6 +643,15 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
     unsafe {
         let now = pit::ticks();
         let now_us = tsc::micros();
+        let acct = addr_of_mut!(TABLE);
+        let who = CURRENT;
+        let span = now_us.saturating_sub((*acct)[who].last_run);
+        if IN_IDLE.load(Ordering::Relaxed) {
+            IDLE_US.fetch_add(span, Ordering::Relaxed);
+        } else {
+            (*acct)[who].cpu_us += span;
+        }
+        (*acct)[who].last_run = now_us;
         let table = addr_of_mut!(TABLE);
         let mut wslot = 1usize;
         while wslot < MAX_TASKS {
@@ -677,12 +686,6 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
             return frame;
         }
 
-        let span = now_us.saturating_sub((*table)[cur].last_run);
-        if IN_IDLE.swap(false, Ordering::Relaxed) {
-            IDLE_US.fetch_add(span, Ordering::Relaxed);
-        } else {
-            (*table)[cur].cpu_us += span;
-        }
         if (*table)[cur].state == State::Running {
             (*table)[cur].state = State::Ready;
             (*table)[cur].ready_at = now;

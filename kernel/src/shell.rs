@@ -76,6 +76,7 @@ pub fn execute(line: &str) {
             kprintln!("ps               task table");
             kprintln!("lat              dispatch latency");
             kprintln!("cpu              per-task cpu time");
+            kprintln!("ipc              drain kernel mailbox");
             kprintln!("power            idle ratio, wakeup rate");
             kprintln!("perf             frametime stats");
             kprintln!("elf              load real ELF binary");
@@ -94,6 +95,10 @@ pub fn execute(line: &str) {
         "ps" => crate::proc::sched::report(),
         "lat" => crate::proc::sched::latency_report(),
         "cpu" => crate::proc::sched::cpu_report(),
+        "ipc" => {
+            let n = crate::ipc::drain(0);
+            kprintln!("ipc: {} messages, {} pending", n, crate::ipc::pending(0));
+        },
         "power" => {
             if arg == "reset" {
                 crate::power::reset();

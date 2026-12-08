@@ -57,6 +57,12 @@ _start:
     syscall
 
 .done:
+    mov edi, 12
+    xor esi, esi
+    lea rdx, [rel ipcmsg]
+    mov r10d, ipc_len
+    syscall
+
     mov edi, 4
     mov esi, 77
     syscall
@@ -72,3 +78,5 @@ freemsg: db "elf: munmap returned pages", 10
 free_len equ $ - freemsg
 failmsg: db "elf: memory cycle FAILED", 10
 fail_len equ $ - failmsg
+ipcmsg: db "hello over ipc from ring3"
+ipc_len equ $ - ipcmsg

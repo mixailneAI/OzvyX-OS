@@ -9,6 +9,7 @@ mod arch;
 mod drivers;
 mod fs;
 mod graphics;
+mod ipc;
 mod log;
 mod mm;
 mod perf;
@@ -112,7 +113,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.21 - kernel online");
+    kprintln!("OzvyX OS 0.0.22 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -240,6 +241,7 @@ pub extern "C" fn kernel_main() -> ! {
     kprintln!("stage 6 complete - isolation verified");
 
     proc::sched::init();
+    ipc::open(0);
     proc::sched::spawn("alpha", task_alpha);
     proc::sched::spawn("beta", task_beta);
     proc::sched::spawn("gamma", task_gamma);
@@ -371,7 +373,7 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("power: spinners killed, system quiet");
     power::report();
-    kprintln!("stage 18 complete - idle split, frame cost, type 'help'");
+    kprintln!("stage 19 complete - ipc online, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;

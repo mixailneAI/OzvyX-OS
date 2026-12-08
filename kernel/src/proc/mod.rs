@@ -128,6 +128,7 @@ pub fn spawn_demo() -> u64 {
     unsafe {
         let kernel_root = vmm::root();
         let before = pmm::free_frames();
+        let f0 = pmm::free_frames();
         let root = match build_space() {
             Some(value) => value,
             None => {
@@ -135,14 +136,17 @@ pub fn spawn_demo() -> u64 {
                 return u64::MAX;
             }
         };
+        kprintln!("proc: build cost {} frames", f0 - pmm::free_frames());
         kprintln!("proc: cr3 {:#x} entry {:#x}", root, CODE_VA);
         syscall::reset_exit();
         paging::activate(root);
         syscall::ozvyx_run_user(CODE_VA, STACK_TOP);
         paging::activate(kernel_root);
         let code = syscall::exit_code();
+        let f1 = pmm::free_frames();
         destroy_space(root);
         kprintln!("proc: frames before {} after {}", before, pmm::free_frames());
+        kprintln!("proc: destroy returned {} frames", pmm::free_frames() - f1);
         code
     }
 }

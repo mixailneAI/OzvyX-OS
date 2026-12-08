@@ -26,6 +26,9 @@ pub const SYS_MMAP: u64 = 7;
 pub const SYS_MUNMAP: u64 = 8;
 pub const SYS_MPROTECT: u64 = 9;
 pub const SYS_GETUSAGE: u64 = 10;
+pub const SYS_PORT_OPEN: u64 = 11;
+pub const SYS_SEND: u64 = 12;
+pub const SYS_RECV: u64 = 13;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -189,6 +192,28 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_TICKS => pit::ticks(),
         SYS_CLOCK => crate::drivers::tsc::micros(),
         SYS_GETUSAGE => crate::proc::sched::current_cpu_us(),
+        SYS_PORT_OPEN => {
+            if crate::ipc::open(crate::proc::sched::current()) {
+                0
+            } else {
+                DENIED
+            }
+        }
+        SYS_SEND => {
+            let from = crate::proc::sched::current() as u32;
+            if crate::ipc::sys_send(from, arg0 as u32, arg1, _arg2) {
+                0
+            } else {
+                DENIED
+            }
+        }
+        SYS_RECV => {
+            let slot = crate::proc::sched::current();
+            match crate::ipc::sys_recv(slot, arg0, arg1) {
+                Some((from, len)) => (from as u64) << 32 | len,
+                None => DENIED,
+            }
+        }
         SYS_MMAP => match crate::proc::sched::mmap_current(arg0) {
             Some(addr) => addr,
             None => DENIED,
