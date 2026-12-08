@@ -25,6 +25,7 @@ pub const SYS_CLOCK: u64 = 6;
 pub const SYS_MMAP: u64 = 7;
 pub const SYS_MUNMAP: u64 = 8;
 pub const SYS_MPROTECT: u64 = 9;
+pub const SYS_GETUSAGE: u64 = 10;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -187,6 +188,7 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_FRAMES => pmm::free_frames(),
         SYS_TICKS => pit::ticks(),
         SYS_CLOCK => crate::drivers::tsc::micros(),
+        SYS_GETUSAGE => crate::proc::sched::current_cpu_us(),
         SYS_MMAP => match crate::proc::sched::mmap_current(arg0) {
             Some(addr) => addr,
             None => DENIED,

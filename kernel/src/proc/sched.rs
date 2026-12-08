@@ -140,6 +140,8 @@ static mut CURRENT: usize = 0;
 static mut DEADLINE: u64 = 0;
 static ARMED: AtomicBool = AtomicBool::new(false);
 static REQUEST: AtomicBool = AtomicBool::new(false);
+static IN_IDLE: AtomicBool = AtomicBool::new(false);
+static IDLE_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 extern "C" {
     fn ozvyx_timer_stub();
@@ -675,7 +677,12 @@ pub extern "C" fn ozvyx_preempt(frame: u64) -> u64 {
             return frame;
         }
 
-        (*table)[cur].cpu_us += now_us.saturating_sub((*table)[cur].last_run);
+        let span = now_us.saturating_sub((*table)[cur].last_run);
+        if IN_IDLE.swap(false, Ordering::Relaxed) {
+            IDLE_US.fetch_add(span, Ordering::Relaxed);
+        } else {
+            (*table)[cur].cpu_us += span;
+        }
         if (*table)[cur].state == State::Running {
             (*table)[cur].state = State::Ready;
             (*table)[cur].ready_at = now;
@@ -721,6 +728,20 @@ pub fn sleep_us(duration_us: u64) {
     }
     REQUEST.store(true, Ordering::Relaxed);
     unsafe { asm!("hlt") };
+}
+
+pub fn idle() {
+    IN_IDLE.store(true, Ordering::Relaxed);
+    unsafe { asm!("hlt") };
+    IN_IDLE.store(false, Ordering::Relaxed);
+}
+
+pub fn idle_us() -> u64 {
+    IDLE_US.load(Ordering::Relaxed)
+}
+
+pub fn current_cpu_us() -> u64 {
+    unsafe { (*addr_of!(TABLE))[CURRENT].cpu_us }
 }
 
 pub fn yield_now() {
@@ -801,7 +822,10 @@ pub fn latency_report() {
 }
 
 pub fn cpu_report() {
-    let total = tsc::micros().max(1);
+    let span = tsc::micros().max(1);
+    let idle = IDLE_US.load(Ordering::Relaxed);
+    kprintln!("idle {:<9} {}%", idle, idle * 100 / span);
+    let total = span;
     unsafe {
         let table = addr_of!(TABLE);
         let mut slot = 0usize;

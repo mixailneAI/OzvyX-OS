@@ -76,12 +76,14 @@ fn task_perf() {
     let mut deadline = prev + budget;
     let mut frame = 0;
     while frame < 60 {
+        let work_start = drivers::tsc::micros();
         let mut acc: u64 = 0;
         let mut k: u64 = 0;
         while k < 5000 {
             acc = acc.wrapping_add(k);
             k += 1;
         }
+        perf::record_work(drivers::tsc::micros().saturating_sub(work_start));
         if acc == u64::MAX {
             kprintln!("perf: unreachable");
         }
@@ -110,7 +112,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.20 - kernel online");
+    kprintln!("OzvyX OS 0.0.21 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -369,12 +371,12 @@ pub extern "C" fn kernel_main() -> ! {
     }
     kprintln!("power: spinners killed, system quiet");
     power::report();
-    kprintln!("stage 17 complete - power accounting, type 'help'");
+    kprintln!("stage 18 complete - idle split, frame cost, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;
     loop {
-        unsafe { asm!("hlt") };
+        proc::sched::idle();
         let current = drivers::pit::ticks() / 60;
         if current != last {
             last = current;

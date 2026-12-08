@@ -13,6 +13,8 @@ static OVER: AtomicU64 = AtomicU64::new(0);
 static MIN: AtomicU64 = AtomicU64::new(u64::MAX);
 static MAX: AtomicU64 = AtomicU64::new(0);
 static SUM: AtomicU64 = AtomicU64::new(0);
+static WORK_SUM: AtomicU64 = AtomicU64::new(0);
+static WORK_MAX: AtomicU64 = AtomicU64::new(0);
 static mut HIST: [u32; BUCKETS] = [0; BUCKETS];
 
 pub fn set_target(us: u64) {
@@ -29,6 +31,8 @@ pub fn reset() {
     MISSED.store(0, Ordering::Relaxed);
     OVER.store(0, Ordering::Relaxed);
     SUM.store(0, Ordering::Relaxed);
+    WORK_SUM.store(0, Ordering::Relaxed);
+    WORK_MAX.store(0, Ordering::Relaxed);
     MIN.store(u64::MAX, Ordering::Relaxed);
     MAX.store(0, Ordering::Relaxed);
     unsafe {
@@ -64,6 +68,13 @@ pub fn record(delta_us: u64) {
     unsafe {
         (*addr_of_mut!(HIST))[index] += 1;
         interrupts::restore(flags);
+    }
+}
+
+pub fn record_work(us: u64) {
+    WORK_SUM.fetch_add(us, Ordering::Relaxed);
+    if us > WORK_MAX.load(Ordering::Relaxed) {
+        WORK_MAX.store(us, Ordering::Relaxed);
     }
 }
 
@@ -111,4 +122,9 @@ pub fn report() {
         MAX.load(Ordering::Relaxed)
     );
     kprintln!("perf: p50 {} p99 {} us", percentile(50), percentile(99));
+    kprintln!(
+        "perf: work avg {} max {} us per frame",
+        WORK_SUM.load(Ordering::Relaxed) / count,
+        WORK_MAX.load(Ordering::Relaxed)
+    );
 }
