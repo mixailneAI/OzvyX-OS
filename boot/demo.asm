@@ -111,6 +111,11 @@ _start:
     syscall
 
 .done:
+    mov edi, 18
+    lea rsi, [rel hellopath]
+    mov edx, hellopath_len
+    syscall
+
     mov edi, 12
     xor esi, esi
     lea rdx, [rel ipcmsg]
@@ -140,3 +145,5 @@ vault: db "/ozvyx/vault"
 vault_len equ $ - vault
 denied: db "elf: vault open denied from ring3", 10
 denied_len equ $ - denied
+hellopath: db "/bin/hello"
+hellopath_len equ $ - hellopath

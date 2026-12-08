@@ -153,3 +153,49 @@ pub fn close(slot: usize, fd: u64) -> bool {
     }
     true
 }
+
+pub fn seek(slot: usize, fd: u64, offset: i64, whence: u64) -> Option<u64> {
+    if slot >= MAX_TASKS || fd >= MAX_FDS as u64 || whence > 2 {
+        return None;
+    }
+    let idx = fd as usize;
+    let (h, local) = unsafe { snapshot(slot, idx) }?;
+    let path = str::from_utf8(&local[..h.plen]).ok()?;
+    let size = super::read(path).ok()?.len() as i64;
+    let base = match whence {
+        0 => 0i64,
+        1 => h.offset as i64,
+        _ => size,
+    };
+    let target = base.checked_add(offset)?;
+    if target < 0 {
+        return None;
+    }
+    unsafe {
+        (*addr_of_mut!(FDS))[slot][idx].offset = target as usize;
+    }
+    Some(target as u64)
+}
+
+pub fn fstat(slot: usize, fd: u64, ptr: u64) -> bool {
+    if slot >= MAX_TASKS || fd >= MAX_FDS as u64 {
+        return false;
+    }
+    let idx = fd as usize;
+    let (h, local) = match unsafe { snapshot(slot, idx) } {
+        Some(v) => v,
+        None => return false,
+    };
+    let path = match str::from_utf8(&local[..h.plen]) {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let size = match super::read(path) {
+        Ok(bytes) => bytes.len() as u64,
+        Err(_) => return false,
+    };
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(&size.to_le_bytes());
+    buf[8..].copy_from_slice(&(h.offset as u64).to_le_bytes());
+    ipc::write_user(ptr, &buf)
+}

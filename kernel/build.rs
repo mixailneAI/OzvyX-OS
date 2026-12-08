@@ -57,5 +57,20 @@ fn main() {
         .status().expect("ld.lld not available");
     assert!(status.success(), "crash link failed");
 
+    let hasm = root.join("boot").join("hello.asm");
+    let hobj = build.join("hello.o");
+    let helf = build.join("hello.elf");
+    println!("cargo:rerun-if-changed={}", hasm.display());
+    let status = Command::new("nasm")
+        .arg("-f").arg("elf64").arg(&hasm).arg("-o").arg(&hobj)
+        .status().expect("nasm not available");
+    assert!(status.success(), "hello assembly failed");
+    let status = Command::new("ld.lld")
+        .arg("-m").arg("elf_x86_64").arg("-pie").arg("--no-dynamic-linker")
+        .arg("--image-base=0").arg("-T").arg(&ld)
+        .arg("-o").arg(&helf).arg(&hobj)
+        .status().expect("ld.lld not available");
+    assert!(status.success(), "hello link failed");
+
     println!("cargo:rustc-link-arg=-T{}/linker.ld", dir.display());
 }

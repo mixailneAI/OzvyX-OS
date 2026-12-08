@@ -33,6 +33,9 @@ pub const SYS_OPEN: u64 = 14;
 pub const SYS_READ: u64 = 15;
 pub const SYS_WRITEF: u64 = 16;
 pub const SYS_CLOSE: u64 = 17;
+pub const SYS_SPAWN: u64 = 18;
+pub const SYS_SEEK: u64 = 19;
+pub const SYS_FSTAT: u64 = 20;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -195,6 +198,39 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_FRAMES => pmm::free_frames(),
         SYS_TICKS => pit::ticks(),
         SYS_CLOCK => crate::drivers::tsc::micros(),
+        SYS_SPAWN => {
+            let buf = match crate::ipc::read_user(arg0, arg1) {
+                Some(b) => b,
+                None => return DENIED,
+            };
+            let text = match core::str::from_utf8(&buf[..arg1 as usize]) {
+                Ok(t) => t,
+                Err(_) => return DENIED,
+            };
+            let bytes = match crate::fs::read(text) {
+                Ok(b) => b,
+                Err(_) => return DENIED,
+            };
+            match crate::proc::spawn_elf("spawned", &bytes) {
+                Some(pid) => pid as u64,
+                None => DENIED,
+            }
+        }
+        SYS_SEEK => {
+            let slot = crate::proc::sched::current();
+            match crate::fs::fd::seek(slot, arg0, arg1 as i64, _arg2) {
+                Some(pos) => pos,
+                None => DENIED,
+            }
+        }
+        SYS_FSTAT => {
+            let slot = crate::proc::sched::current();
+            if crate::fs::fd::fstat(slot, arg0, arg1) {
+                0
+            } else {
+                DENIED
+            }
+        }
         SYS_OPEN => {
             let slot = crate::proc::sched::current();
             match crate::fs::fd::open(slot, arg0, arg1, _arg2 != 0) {

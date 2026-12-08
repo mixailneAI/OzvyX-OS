@@ -80,6 +80,7 @@ pub fn execute(line: &str) {
             kprintln!("power            idle ratio, wakeup rate");
             kprintln!("perf             frametime stats");
             kprintln!("elf              load real ELF binary");
+            kprintln!("exec <path>      run program from vfs");
             kprintln!("crash            spawn crashing process");
             kprintln!("clock            microsecond uptime");
             kprintln!("prio <pid> <0-3> set class");
@@ -108,6 +109,20 @@ pub fn execute(line: &str) {
             }
         },
         "perf" => crate::perf::report(),
+        "exec" => {
+            if arg.is_empty() {
+                kprintln!("usage: exec <path>");
+            } else {
+                let path = resolve(arg);
+                match crate::fs::read(&path) {
+                    Ok(bytes) => match crate::proc::spawn_elf("exec", &bytes) {
+                        Some(pid) => kprintln!("exec: pid {}", pid),
+                        None => kprintln!("exec: load refused"),
+                    },
+                    Err(e) => kprintln!("exec: {}", e.code()),
+                }
+            }
+        },
         "crash" => match crate::proc::spawn_elf("crasher", crate::proc::CRASH) {
             Some(pid) => kprintln!("crash: pid {}", pid),
             None => kprintln!("crash: refused"),

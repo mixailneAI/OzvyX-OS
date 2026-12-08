@@ -11,7 +11,11 @@ pub fn populate(root: &mut Node) {
     home.add(Node::file("notes.txt", b""));
     root.add(home.system(true));
 
-    root.add(Node::dir("bin").system(false));
+    let mut bin = Node::dir("bin");
+    bin.add(Node::file("demo", include_bytes!("../../../build/demo.elf")));
+    bin.add(Node::file("crash", include_bytes!("../../../build/crash.elf")));
+    bin.add(Node::file("hello", include_bytes!("../../../build/hello.elf")));
+    root.add(bin.system(false));
     root.add(Node::dir("tmp").system(true));
     root.add(Node::dir("ozvyx").system(false));
 }
