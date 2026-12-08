@@ -1,4 +1,5 @@
 pub mod devfs;
+pub mod fd;
 pub mod integrity;
 pub mod procfs;
 pub mod ramfs;

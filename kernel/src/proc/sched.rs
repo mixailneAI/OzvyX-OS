@@ -434,6 +434,7 @@ pub fn init() {
             (*table)[slot].state = State::Empty;
             (*table)[slot].cr3 = 0;
             clear_mmap(slot);
+            crate::fs::fd::clear(slot);
             slot += 1;
         }
         (*table)[0] = Task {
@@ -471,6 +472,7 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
     let slot = free_slot()?;
     unsafe {
         clear_mmap(slot);
+        crate::fs::fd::clear(slot);
         let ctx = seed(slot, 0, trampoline as *const () as u64, 0);
         (*addr_of_mut!(TABLE))[slot] = Task {
             pid: slot as u32,
@@ -503,6 +505,7 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64, guard: 
     let slot = free_slot()?;
     unsafe {
         clear_mmap(slot);
+        crate::fs::fd::clear(slot);
         let ctx = seed(slot, 3, entry, user_stack);
         (*addr_of_mut!(TABLE))[slot] = Task {
             pid: slot as u32,
@@ -808,6 +811,7 @@ pub fn reap() -> usize {
                 (*table)[slot].cr3 = 0;
                 (*table)[slot].mmap_base = 0;
                 clear_mmap(slot);
+                crate::fs::fd::clear(slot);
                 freed += 1;
             }
             slot += 1;

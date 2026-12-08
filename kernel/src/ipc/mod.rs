@@ -109,7 +109,7 @@ pub fn take(slot: usize) -> Option<(u32, Msg)> {
     out
 }
 
-fn read_user(ptr: u64, len: u64) -> Option<[u8; PAYLOAD]> {
+pub fn read_user(ptr: u64, len: u64) -> Option<[u8; PAYLOAD]> {
     if len == 0 || len > PAYLOAD as u64 {
         return None;
     }
@@ -127,7 +127,7 @@ fn read_user(ptr: u64, len: u64) -> Option<[u8; PAYLOAD]> {
     Some(buf)
 }
 
-fn write_user(ptr: u64, bytes: &[u8]) -> bool {
+pub fn write_user(ptr: u64, bytes: &[u8]) -> bool {
     let len = bytes.len() as u64;
     let end = match ptr.checked_add(len) {
         Some(v) => v,

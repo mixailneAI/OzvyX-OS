@@ -29,6 +29,10 @@ pub const SYS_GETUSAGE: u64 = 10;
 pub const SYS_PORT_OPEN: u64 = 11;
 pub const SYS_SEND: u64 = 12;
 pub const SYS_RECV: u64 = 13;
+pub const SYS_OPEN: u64 = 14;
+pub const SYS_READ: u64 = 15;
+pub const SYS_WRITEF: u64 = 16;
+pub const SYS_CLOSE: u64 = 17;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
@@ -191,6 +195,34 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_FRAMES => pmm::free_frames(),
         SYS_TICKS => pit::ticks(),
         SYS_CLOCK => crate::drivers::tsc::micros(),
+        SYS_OPEN => {
+            let slot = crate::proc::sched::current();
+            match crate::fs::fd::open(slot, arg0, arg1, _arg2 != 0) {
+                Some(fd) => fd,
+                None => DENIED,
+            }
+        }
+        SYS_READ => {
+            let slot = crate::proc::sched::current();
+            match crate::fs::fd::read(slot, arg0, arg1, _arg2) {
+                Some(n) => n,
+                None => DENIED,
+            }
+        }
+        SYS_WRITEF => {
+            let slot = crate::proc::sched::current();
+            match crate::fs::fd::write(slot, arg0, arg1, _arg2) {
+                Some(n) => n,
+                None => DENIED,
+            }
+        }
+        SYS_CLOSE => {
+            if crate::fs::fd::close(crate::proc::sched::current(), arg0) {
+                0
+            } else {
+                DENIED
+            }
+        }
         SYS_GETUSAGE => crate::proc::sched::current_cpu_us(),
         SYS_PORT_OPEN => {
             if crate::ipc::open(crate::proc::sched::current()) {
