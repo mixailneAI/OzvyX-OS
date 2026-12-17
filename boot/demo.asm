@@ -115,6 +115,21 @@ _start:
     lea rsi, [rel hellopath]
     mov edx, hellopath_len
     syscall
+    cmp rax, -1
+    je .fail
+    mov r13, rax
+
+    mov edi, 21
+    mov rsi, r13
+    xor edx, edx
+    syscall
+    cmp rax, 55
+    jne .fail
+
+    mov edi, 1
+    lea rsi, [rel waitmsg]
+    mov edx, waitmsg_len
+    syscall
 
     mov edi, 12
     xor esi, esi
@@ -147,3 +162,5 @@ denied: db "elf: vault open denied from ring3", 10
 denied_len equ $ - denied
 hellopath: db "/bin/hello"
 hellopath_len equ $ - hellopath
+waitmsg: db "elf: waitpid got child exit 55", 10
+waitmsg_len equ $ - waitmsg

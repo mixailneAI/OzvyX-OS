@@ -84,7 +84,23 @@ handler_plain!(overflow, 4);
 handler_plain!(bound_range, 5);
 handler_plain!(invalid_opcode, 6);
 handler_plain!(device_unavailable, 7);
-handler_code!(double_fault, 8);
+extern "x86-interrupt" fn double_fault(_frame: ExceptionFrame, code: u64) {
+    let cr2: u64;
+    let rsp: u64;
+    unsafe {
+        asm!("mov {}, cr2", out(reg) cr2, options(nostack, preserves_flags));
+        asm!("mov {}, rsp", out(reg) rsp, options(nostack, preserves_flags));
+    }
+    kprintln!(
+        "double fault code {:#x} cr2 {:#x} rsp {:#x} task {} ring {}",
+        code, cr2, rsp,
+        crate::proc::sched::current(),
+        if crate::proc::sched::in_user_task() { 3 } else { 0 }
+    );
+    loop {
+        unsafe { asm!("hlt") };
+    }
+}
 handler_plain!(coprocessor_segment, 9);
 handler_code!(invalid_tss, 10);
 handler_code!(segment_not_present, 11);

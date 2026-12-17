@@ -81,6 +81,7 @@ pub fn execute(line: &str) {
             kprintln!("perf             frametime stats");
             kprintln!("elf              load real ELF binary");
             kprintln!("exec <path>      run program from vfs");
+            kprintln!("wait <pid>       poll child exit code");
             kprintln!("crash            spawn crashing process");
             kprintln!("clock            microsecond uptime");
             kprintln!("prio <pid> <0-3> set class");
@@ -109,6 +110,13 @@ pub fn execute(line: &str) {
             }
         },
         "perf" => crate::perf::report(),
+        "wait" => match arg.parse::<u32>() {
+            Ok(pid) => match crate::proc::sched::wait_child(pid, false) {
+                Some(code) => kprintln!("wait: pid {} exited {}", pid, code),
+                None => kprintln!("wait: still running or not a child"),
+            },
+            Err(_) => kprintln!("usage: wait <pid>"),
+        },
         "exec" => {
             if arg.is_empty() {
                 kprintln!("usage: exec <path>");

@@ -4,14 +4,12 @@ use crate::kprint;
 use crate::mm::{paging, pmm};
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
-use core::ptr::addr_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 const EFER: u32 = 0xC000_0080;
 const STAR: u32 = 0xC000_0081;
 const LSTAR: u32 = 0xC000_0082;
 const SFMASK: u32 = 0xC000_0084;
-const KERNEL_GS_BASE: u32 = 0xC000_0102;
 
 pub const USER_BASE: u64 = 0x0000_1000_0000_0000;
 
@@ -36,16 +34,14 @@ pub const SYS_CLOSE: u64 = 17;
 pub const SYS_SPAWN: u64 = 18;
 pub const SYS_SEEK: u64 = 19;
 pub const SYS_FSTAT: u64 = 20;
+pub const SYS_WAITPID: u64 = 21;
 pub const DENIED: u64 = u64::MAX;
 const WRITE_MAX: u64 = 256;
 
-#[repr(C)]
-pub struct CpuLocal {
-    user_rsp: u64,
-    kernel_rsp: u64,
-}
-
-static mut CPU: CpuLocal = CpuLocal { user_rsp: 0, kernel_rsp: 0 };
+#[no_mangle]
+static mut OZVYX_KERNEL_RSP: u64 = 0;
+#[no_mangle]
+static mut OZVYX_SCRATCH: u64 = 0;
 static EXIT_CODE: AtomicU64 = AtomicU64::new(0);
 
 #[no_mangle]
@@ -61,56 +57,56 @@ extern "C" {
 
 global_asm!(
     ".global syscall_entry",
-    "syscall_entry:",
-    "swapgs",
-    "mov gs:[0], rsp",
-    "mov rsp, gs:[8]",
-    "push rcx",
-    "push r11",
-    "push rdi",
-    "push rsi",
-    "push rdx",
-    "push r8",
-    "push r9",
-    "push r10",
-    "push rbx",
-    "push rbp",
-    "push r12",
-    "push r13",
-    "push r14",
-    "push r15",
-    "mov rcx, r10",
-    "call syscall_dispatch",
-    "pop r15",
-    "pop r14",
-    "pop r13",
-    "pop r12",
-    "pop rbp",
-    "pop rbx",
-    "pop r10",
-    "pop r9",
-    "pop r8",
-    "pop rdx",
-    "pop rsi",
-    "pop rdi",
-    "pop r11",
-    "pop rcx",
-    "mov r10, 0x100000000000",
-    "cmp rcx, r10",
-    "jae .Lsysret",
-    "mov r10, gs:[0]",
-    "swapgs",
-    "push 0x10",
-    "push r10",
-    "push r11",
-    "push 0x08",
-    "push rcx",
-    "iretq",
-    ".Lsysret:",
-    "mov rsp, gs:[0]",
-    "swapgs",
-    "sysretq",
-    options(raw)
+"syscall_entry:",
+"mov [rip + OZVYX_SCRATCH], rsp",
+"mov rsp, [rip + OZVYX_KERNEL_RSP]",
+"push qword ptr [rip + OZVYX_SCRATCH]",
+"push 0",
+"push rcx",
+"push r11",
+"push rdi",
+"push rsi",
+"push rdx",
+"push r8",
+"push r9",
+"push r10",
+"push rbx",
+"push rbp",
+"push r12",
+"push r13",
+"push r14",
+"push r15",
+"mov rcx, r10",
+"call syscall_dispatch",
+"pop r15",
+"pop r14",
+"pop r13",
+"pop r12",
+"pop rbp",
+"pop rbx",
+"pop r10",
+"pop r9",
+"pop r8",
+"pop rdx",
+"pop rsi",
+"pop rdi",
+"pop r11",
+"pop rcx",
+"add rsp, 8",
+"mov r10, 0x100000000000",
+"cmp rcx, r10",
+"jae .Lsysret",
+"mov r10, [rsp]",
+"push 0x10",
+"push r10",
+"push r11",
+"push 0x08",
+"push rcx",
+"iretq",
+".Lsysret:",
+"mov rsp, [rsp]",
+"sysretq",
+options(raw)
 );
 
 global_asm!(
@@ -130,7 +126,6 @@ global_asm!(
     ".global ozvyx_exit_to_kernel",
     "ozvyx_exit_to_kernel:",
     "mov rsp, [rip + OZVYX_RESUME_RSP]",
-    "swapgs",
     "sti",
     "mov rax, [rip + OZVYX_RESUME_RIP]",
     "jmp rax",
@@ -179,7 +174,7 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
 }
 
 pub fn set_kernel_rsp(top: u64) {
-    unsafe { CPU.kernel_rsp = top };
+    unsafe { OZVYX_KERNEL_RSP = top };
 }
 
 pub fn reset_exit() {
@@ -198,6 +193,10 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
         SYS_FRAMES => pmm::free_frames(),
         SYS_TICKS => pit::ticks(),
         SYS_CLOCK => crate::drivers::tsc::micros(),
+        SYS_WAITPID => match crate::proc::sched::wait_child(arg0 as u32, arg1 == 0) {
+            Some(code) => code,
+            None => DENIED,
+        },
         SYS_SPAWN => {
             let buf = match crate::ipc::read_user(arg0, arg1) {
                 Some(b) => b,
@@ -320,8 +319,7 @@ pub extern "C" fn syscall_dispatch(number: u64, arg0: u64, arg1: u64, _arg2: u64
 
 pub fn init() -> bool {
     unsafe {
-        CPU.kernel_rsp = gdt::kernel_stack_top();
-        wrmsr(KERNEL_GS_BASE, addr_of!(CPU) as u64);
+        OZVYX_KERNEL_RSP = gdt::kernel_stack_top();
         let star = (((gdt::USER_CODE as u64) - 16) << 48) | ((gdt::KERNEL_CODE as u64) << 32);
         wrmsr(STAR, star);
         wrmsr(LSTAR, syscall_entry as *const () as u64);

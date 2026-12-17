@@ -69,6 +69,7 @@ pub enum State {
     Running,
     Sleeping,
     Waiting,
+    WaitingChild,
     Done,
 }
 
@@ -80,6 +81,7 @@ impl State {
             State::Running => "run",
             State::Sleeping => "sleep",
             State::Waiting => "wait",
+            State::WaitingChild => "wchild",
             State::Done => "done",
         }
     }
@@ -105,6 +107,8 @@ pub struct Task {
     ctx: u64,
     kstack: u64,
     guard: u64,
+    parent: u32,
+    wait_child: u32,
     mmap_base: u64,
     switches: u32,
     pub slices: u32,
@@ -134,6 +138,8 @@ static mut TABLE: [Task; MAX_TASKS] = [Task {
     ctx: 0,
     kstack: 0,
     guard: 0,
+    parent: 0,
+    wait_child: 0,
     mmap_base: 0,
     switches: 0,
     slices: 0,
@@ -456,6 +462,8 @@ pub fn init() {
             ctx: 0,
             kstack: gdt::kernel_stack_top(),
             guard: 0,
+            parent: 0,
+            wait_child: 0,
             mmap_base: 0,
             switches: 0,
             slices: 0,
@@ -493,11 +501,14 @@ pub fn spawn(name: &'static str, entry: fn()) -> Option<u32> {
             ctx,
             kstack: stack_top(slot),
             guard: 0,
+            parent: 0,
+            wait_child: 0,
             mmap_base: 0,
             switches: 0,
             slices: 0,
         };
     }
+    unsafe { (*addr_of_mut!(TABLE))[slot].parent = CURRENT as u32 };
     Some(slot as u32)
 }
 
@@ -526,11 +537,14 @@ pub fn attach(name: &'static str, cr3: u64, entry: u64, user_stack: u64, guard: 
             ctx,
             kstack: stack_top(slot),
             guard,
+            parent: 0,
+            wait_child: 0,
             mmap_base: mmap,
             switches: 0,
             slices: 0,
         };
     }
+    unsafe { (*addr_of_mut!(TABLE))[slot].parent = CURRENT as u32 };
     Some(slot as u32)
 }
 
@@ -591,8 +605,19 @@ pub fn in_user_task() -> bool {
 pub fn finish_current(code: u64) {
     unsafe {
         let table = addr_of_mut!(TABLE);
+        let me = CURRENT as u32;
         (*table)[CURRENT].exit = code;
         (*table)[CURRENT].state = State::Done;
+        let mut slot = 1usize;
+        while slot < MAX_TASKS {
+            if (*table)[slot].state == State::WaitingChild && (*table)[slot].wait_child == me {
+                (*table)[slot].state = State::Ready;
+                (*table)[slot].ready_at = pit::ticks();
+                (*table)[slot].wait_child = 0;
+                crate::power::wakeup();
+            }
+            slot += 1;
+        }
     }
 }
 
@@ -781,6 +806,75 @@ pub fn current_cpu_us() -> u64 {
 pub fn yield_now() {
     REQUEST.store(true, Ordering::Relaxed);
     unsafe { asm!("hlt") };
+}
+
+pub fn wait_child(pid: u32, block: bool) -> Option<u64> {
+    let slot = pid as usize;
+    if slot == 0 || slot >= MAX_TASKS {
+        return None;
+    }
+    loop {
+        unsafe {
+            let table = addr_of_mut!(TABLE);
+            if (*table)[slot].parent != CURRENT as u32 {
+                return None;
+            }
+            let state = (*table)[slot].state;
+            if state == State::Empty {
+                return None;
+            }
+            if state == State::Done {
+                let code = (*table)[slot].exit;
+                if (*table)[slot].cr3 != 0 {
+                    crate::proc::destroy_space((*table)[slot].cr3);
+                    (*table)[slot].cr3 = 0;
+                    (*table)[slot].mmap_base = 0;
+                    clear_mmap(slot);
+                    crate::fs::fd::clear(slot);
+                }
+                (*table)[slot].state = State::Empty;
+                return Some(code);
+            }
+        }
+        if !block || unsafe { CURRENT } == 0 {
+            return None;
+        }
+        unsafe {
+            let table = addr_of_mut!(TABLE);
+            (*table)[CURRENT].wait_child = pid;
+            (*table)[CURRENT].state = State::WaitingChild;
+        }
+        REQUEST.store(true, Ordering::Relaxed);
+        unsafe { asm!("sti", "hlt") };
+    }
+}
+
+pub fn reap_orphans() -> usize {
+    let mut freed = 0usize;
+    unsafe {
+        let table = addr_of_mut!(TABLE);
+        let mut slot = 1usize;
+        while slot < MAX_TASKS {
+            if (*table)[slot].state == State::Done && (*table)[slot].cr3 != 0 {
+                let p = (*table)[slot].parent as usize;
+                let alive = p < MAX_TASKS
+                    && p != slot
+                    && (*table)[p].state != State::Empty
+                    && (*table)[p].state != State::Done;
+                if !alive {
+                    crate::proc::destroy_space((*table)[slot].cr3);
+                    (*table)[slot].cr3 = 0;
+                    (*table)[slot].mmap_base = 0;
+                    clear_mmap(slot);
+                    crate::fs::fd::clear(slot);
+                    (*table)[slot].state = State::Empty;
+                    freed += 1;
+                }
+            }
+            slot += 1;
+        }
+    }
+    freed
 }
 
 pub fn kill(pid: u32) -> bool {

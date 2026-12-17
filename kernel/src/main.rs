@@ -125,7 +125,7 @@ pub extern "C" fn kernel_main() -> ! {
     arch::x86_64::vga::clear();
     arch::x86_64::interrupts::init();
 
-    kprintln!("OzvyX OS 0.0.25 - kernel online");
+    kprintln!("OzvyX OS 0.0.26 - kernel online");
 
     let ram = mm::pmm::init();
     kprintln!("ram: {} MiB, pmm {} frames", ram / 1024, mm::pmm::free_frames());
@@ -403,12 +403,13 @@ pub extern "C" fn kernel_main() -> ! {
     kprintln!("ipc: after delivery");
     power::report();
     proc::sched::reap();
-    kprintln!("stage 22 complete - programs from vfs, type 'help'");
+    kprintln!("stage 23 complete - wait/exit, type 'help'");
     shell::prompt();
 
     let mut last = 0u64;
     loop {
         proc::sched::idle();
+        proc::sched::reap_orphans();
         let current = drivers::pit::ticks() / 60;
         if current != last {
             last = current;
